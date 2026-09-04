@@ -10,8 +10,10 @@ from typing import Any
 
 import folder_paths
 from aiohttp import web
+from comfy.cli_args import args
 from server import PromptServer
 
+from .encode import FORMATS, encode_uint8_hwc
 from .naming import apply_filename_pattern
 from .session import get_session
 
@@ -183,7 +185,7 @@ def _register_routes() -> None:
 
     @routes.post(f"{API_PREFIX}/promote")
     async def promote(request: web.Request) -> web.Response:
-        """Copy iterate scratch → unique output file + Assets. No new generation."""
+        """Re-encode cached pixels with current node settings → output/Assets. No re-gen."""
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001
@@ -194,17 +196,54 @@ def _register_routes() -> None:
             return web.json_response({"ok": False, "error": "unique_id required"}, status=400)
 
         session = get_session(unique_id)
-        if session is None or not session.last_bytes:
+        if session is None or session.pixels is None:
             return web.json_response(
                 {
                     "ok": False,
-                    "error": "no iterate scratch; run the graph once in iterate_mode first",
+                    "error": "no cached pixels; run the graph once first",
                 },
                 status=404,
             )
 
+        fmt = str(body.get("format", session.fmt) or session.fmt).lower()
+        if fmt == "jpeg":
+            fmt = "jpg"
+        if fmt not in FORMATS:
+            return web.json_response({"ok": False, "error": f"unsupported format: {fmt}"}, status=400)
+
+        try:
+            quality = int(body.get("quality", session.quality))
+            png_compress_level = int(body.get("png_compress_level", session.png_compress_level))
+            effort = int(body.get("effort", session.effort))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "invalid encode settings"}, status=400)
+
+        lossless = bool(body.get("lossless", session.lossless))
+        remove_metadata = bool(body.get("remove_metadata", session.remove_metadata))
+        disable_meta = bool(remove_metadata or getattr(args, "disable_metadata", False))
+        filename_pattern = str(body.get("filename_pattern", session.filename_pattern) or session.filename_pattern)
+
+        meta_prompt = None if disable_meta else session.prompt
+        meta_extra = None if disable_meta else session.extra_pnginfo
+
+        try:
+            data = encode_uint8_hwc(
+                session.pixels,
+                fmt=fmt,
+                quality=quality,
+                lossless=lossless,
+                png_compress_level=png_compress_level,
+                effort=effort,
+                remove_metadata=disable_meta,
+                prompt=meta_prompt,
+                extra_pnginfo=meta_extra,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("AIS promote encode failed")
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
         prefix = apply_filename_pattern(
-            session.filename_pattern,
+            filename_pattern,
             prompt=session.prompt,
             width=session.width,
             height=session.height,
@@ -216,10 +255,10 @@ def _register_routes() -> None:
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             prefix, output_dir, session.width or 64, session.height or 64
         )
-        file = f"{filename}_{counter:05}_.{session.fmt}"
+        file = f"{filename}_{counter:05}_.{fmt}"
         abs_path = os.path.join(full_output_folder, file)
         with open(abs_path, "wb") as f:
-            f.write(session.last_bytes)
+            f.write(data)
 
         ingest = _register_in_place(abs_path, owner_id=_owner_id(request))
         history = _inject_history_job(unique_id, file, subfolder)
@@ -232,6 +271,7 @@ def _register_routes() -> None:
                 "filename": file,
                 "subfolder": subfolder,
                 "type": "output",
+                "format": fmt,
                 "abs_path": abs_path,
                 "ingested": bool(ingest.get("ok")),
                 "job_id": job_id,

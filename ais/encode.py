@@ -58,8 +58,8 @@ def _flatten_rgba_for_jpeg(arr: np.ndarray, bg: tuple[int, int, int] = (255, 255
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
-def encode_image(
-    image_tensor,
+def encode_uint8_hwc(
+    arr: np.ndarray,
     *,
     fmt: str,
     quality: int = 90,
@@ -70,14 +70,16 @@ def encode_image(
     prompt: dict | None = None,
     extra_pnginfo: dict | None = None,
 ) -> bytes:
+    """Encode an already-converted uint8 HWC array (used by promote re-encode)."""
     fmt = fmt.lower()
     if fmt == "jpeg":
         fmt = "jpg"
     if fmt not in FORMATS:
         raise ValueError(f"Unsupported format: {fmt}")
+    if arr.ndim != 3:
+        raise ValueError(f"Expected HWC uint8 array, got shape {arr.shape}")
 
-    arr = tensor_to_uint8_hwc(image_tensor)
-    h, w = arr.shape[0], arr.shape[1]
+    h, w = int(arr.shape[0]), int(arr.shape[1])
     check_format_limits(fmt, w, h)
 
     if fmt == "jpg":
@@ -96,7 +98,7 @@ def encode_image(
             strip=not write_meta,
         )
     else:
-        data = _encode_pillow(
+        return _encode_pillow(
             arr,
             fmt=fmt,
             quality=quality,
@@ -107,7 +109,6 @@ def encode_image(
             prompt=prompt,
             extra_pnginfo=extra_pnginfo,
         )
-        return data
 
     if not write_meta:
         return data
@@ -124,6 +125,32 @@ def encode_image(
 
     # TIFF: keep pyvips bytes; workflow restore not native for TIFF anyway
     return data
+
+
+def encode_image(
+    image_tensor,
+    *,
+    fmt: str,
+    quality: int = 90,
+    lossless: bool = False,
+    png_compress_level: int = 4,
+    effort: int = 4,
+    remove_metadata: bool = False,
+    prompt: dict | None = None,
+    extra_pnginfo: dict | None = None,
+) -> bytes:
+    arr = tensor_to_uint8_hwc(image_tensor)
+    return encode_uint8_hwc(
+        arr,
+        fmt=fmt,
+        quality=quality,
+        lossless=lossless,
+        png_compress_level=png_compress_level,
+        effort=effort,
+        remove_metadata=remove_metadata,
+        prompt=prompt,
+        extra_pnginfo=extra_pnginfo,
+    )
 
 
 def _encode_pyvips(

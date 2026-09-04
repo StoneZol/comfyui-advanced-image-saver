@@ -10,10 +10,12 @@ const INFO_HTML = `
 
   <h3>iterate_mode</h3>
   <ul>
-    <li><b>OFF</b> — unique files in <code>output/</code>, native Assets indexing (like Save Image).</li>
+    <li><b>OFF</b> — unique files in <code>output/</code>, native Assets indexing (like Save Image).
+        After a run, tweak format / metadata and click <b>Save New</b> to write another unique file
+        from cached pixels — no re-generation.</li>
     <li><b>ON</b> — overwrite one scratch file in <code>temp/</code> (no output clutter, no Assets spam).
-        <b>Save to Assets</b> copies the current scratch to a unique <code>output/</code> file and
-        registers it in Assets — <b>without</b> starting a new generation.</li>
+        <b>Save to Assets</b> re-encodes the cached pixels with the <b>current</b> format / quality / metadata
+        settings into a unique <code>output/</code> file — <b>without</b> a new generation.</li>
   </ul>
 
   <h3>Filename pattern</h3>
@@ -27,11 +29,29 @@ const INFO_HTML = `
 
   <h3>Formats &amp; limits</h3>
   <ul>
-    <li><b>PNG</b> — lossless; uses <code>png_compress_level</code> (0–9). Best for workflow DnD.</li>
-    <li><b>JPG</b> — no alpha (flattened on white). Quality 1–100. Workflow DnD not native.</li>
-    <li><b>WebP</b> — max side <b>16383px</b>. Quality / lossless / effort. Native DnD if metadata kept.</li>
-    <li><b>AVIF</b> — smaller files, slower encode. Native DnD if metadata kept. Needs pyvips/libheif.</li>
+    <li><b>PNG</b> — always lossless. Best for workflow drag-and-drop.</li>
+    <li><b>JPG</b> — no alpha (flattened on white). Workflow DnD not native.</li>
+    <li><b>WebP</b> — max side <b>16383px</b>. Native DnD if metadata kept.</li>
+    <li><b>AVIF</b> — usually smaller than WebP, slower encode. Native DnD if metadata kept. Needs pyvips/libheif.</li>
     <li><b>TIFF</b> — archival; DnD workflow restore not native.</li>
+  </ul>
+
+  <h3>Quality / compression / effort</h3>
+  <p>Widgets appear only when the current format uses them.</p>
+  <ul>
+    <li><b>quality</b> (JPG / WebP / AVIF) — <code>1</code>…<code>100</code>.
+      <code>1</code> = smallest file, worst look; <code>100</code> = best look, largest file.
+      Typical sweet spot ~80–95. Hidden while <b>lossless</b> is on (WebP/AVIF).</li>
+    <li><b>lossless</b> (WebP / AVIF) —
+      <b>ON</b> = pixel-perfect, ignores quality; <b>OFF</b> = lossy, uses quality.</li>
+    <li><b>png_compress_level</b> (PNG only) — <code>0</code>…<code>9</code>.
+      Does <b>not</b> change image quality (PNG is always lossless).
+      <code>0</code> = fastest write, biggest file; <code>9</code> = slowest write, smallest file.
+      Default <code>4</code> is a good balance.</li>
+    <li><b>effort</b> (WebP <code>0</code>…<code>6</code>, AVIF <code>0</code>…<code>9</code>) —
+      How hard the encoder searches for a better compression.
+      <code>0</code> = fastest encode, usually larger file; max = slowest encode, usually smaller file.
+      Does not change “look” as much as quality; mainly speed vs size.</li>
   </ul>
 
   <h3>Metadata</h3>
@@ -160,12 +180,15 @@ function syncFormatWidgets(node) {
   growToFitWidgets(node);
 }
 
-function syncPromoteVisibility(node) {
+function syncSaveButton(node) {
   const iterate = getWidget(node, "iterate_mode");
   const btn = node._aisPromoteWidget;
   if (!btn) return;
   const on = !!(iterate && iterate.value);
-  setWidgetHidden(btn, !on);
+  const label = on ? "Save to Assets" : "Save New";
+  btn.name = label;
+  if (btn.label !== undefined) btn.label = label;
+  setWidgetHidden(btn, false);
   growToFitWidgets(node);
 }
 
@@ -180,12 +203,26 @@ function hookWidget(node, name, fn) {
   };
 }
 
+function widgetValue(node, name, fallback) {
+  const w = getWidget(node, name);
+  return w !== undefined && w.value !== undefined ? w.value : fallback;
+}
+
 async function promoteToAssets(node) {
   try {
     const res = await api.fetchApi("/ais/promote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ unique_id: String(node.id) }),
+      body: JSON.stringify({
+        unique_id: String(node.id),
+        format: widgetValue(node, "format", "png"),
+        quality: widgetValue(node, "quality", 100),
+        lossless: widgetValue(node, "lossless", true),
+        png_compress_level: widgetValue(node, "png_compress_level", 4),
+        effort: widgetValue(node, "effort", 4),
+        remove_metadata: widgetValue(node, "remove_metadata", false),
+        filename_pattern: widgetValue(node, "filename_pattern", "{date:%Y-%m-%d}/{seed}_ComfyUI"),
+      }),
     });
     const data = await res.json();
     if (!data.ok) {
@@ -248,18 +285,18 @@ function attachToolbar(node) {
   });
   infoW.serialize = false;
 
-  const promoteW = node.addWidget("button", "Save to Assets", null, () => {
+  const promoteW = node.addWidget("button", "Save New", null, () => {
     promoteToAssets(node);
   });
   promoteW.serialize = false;
   node._aisPromoteWidget = promoteW;
 
   hookWidget(node, "iterate_mode", () => {
-    syncPromoteVisibility(node);
+    syncSaveButton(node);
   });
   hookWidget(node, "format", syncFormatWidgets);
   hookWidget(node, "lossless", syncFormatWidgets);
-  syncPromoteVisibility(node);
+  syncSaveButton(node);
   syncFormatWidgets(node);
   applyDefaultSize(node);
 }
@@ -274,7 +311,7 @@ app.registerExtension({
       attachToolbar(this);
       queueMicrotask(() => {
         syncFormatWidgets(this);
-        syncPromoteVisibility(this);
+        syncSaveButton(this);
         applyDefaultSize(this);
       });
       return r;
@@ -287,7 +324,7 @@ app.registerExtension({
       this._aisSized = true;
       queueMicrotask(() => {
         syncFormatWidgets(this);
-        syncPromoteVisibility(this);
+        syncSaveButton(this);
       });
       return r;
     };

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+
+import numpy as np
 
 
 @dataclass
@@ -24,8 +25,10 @@ class IterateSession:
     extra_pnginfo: dict | None = None
     width: int = 0
     height: int = 0
-    # last encoded bytes kept so promote can re-save with unique name without re-queue
+    # last encoded bytes for /ais/scratch preview
     last_bytes: bytes | None = field(default=None, repr=False)
+    # uint8 HWC pixels so promote can re-encode with different format/meta
+    pixels: np.ndarray | None = field(default=None, repr=False)
 
 
 _SESSIONS: dict[str, IterateSession] = {}
