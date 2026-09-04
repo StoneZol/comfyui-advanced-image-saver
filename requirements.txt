@@ -1,0 +1,3 @@
+pyvips[binary]>=2.2.3
+Pillow>=10.0.0
+numpy>=1.23.0

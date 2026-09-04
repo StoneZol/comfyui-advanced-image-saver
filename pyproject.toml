@@ -1,0 +1,20 @@
+[project]
+name = "comfyui-advanced-image-saver"
+description = "Advanced Image Saver for ComfyUI: PNG/JPG/WebP/AVIF/TIFF via pyvips, quality controls, metadata toggle, {seed}-style filename patterns, and iterate_mode (overwrite scratch + Save to Assets)."
+version = "0.1.0"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "pyvips[binary]>=2.2.3",
+    "Pillow>=10.0.0",
+    "numpy>=1.23.0",
+]
+
+[project.urls]
+Repository = "https://github.com/StoneZol/comfyui-advanced-image-saver"
+"Bug Tracker" = "https://github.com/StoneZol/comfyui-advanced-image-saver/issues"
+
+[tool.comfy]
+PublisherId = "stone-zol"
+DisplayName = "Advanced Image Saver"
+Icon = ""

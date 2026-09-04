@@ -1,0 +1,234 @@
+"""Advanced Image Saver — ComfyUI output node."""
+
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any
+
+import folder_paths
+from comfy.cli_args import args
+
+from .encode import FORMATS, encode_image
+from .naming import apply_filename_pattern
+from .session import IterateSession, put_session
+
+logger = logging.getLogger("ais")
+
+
+class AdvancedImageSaver:
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("images",)
+    FUNCTION = "save_images"
+    OUTPUT_NODE = True
+    CATEGORY = "image"
+    DESCRIPTION = (
+        "Save images as PNG/JPG/WebP/AVIF/TIFF with quality control, "
+        "optional metadata, filename tokens, and iterate_mode (overwrite scratch + promote)."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "filename_pattern": (
+                    "STRING",
+                    {
+                        "default": "{date:%Y-%m-%d}/{seed}_ComfyUI",
+                        "tooltip": "Tokens: {seed} {steps} {cfg} {sampler} {scheduler} {denoise} "
+                        "{model} {width} {height} {date} {time} {counter} {batch}. "
+                        "Use / for subfolders. Click Info on the node for details.",
+                    },
+                ),
+                "format": (list(FORMATS), {"default": "png"}),
+                "quality": (
+                    "INT",
+                    {
+                        "default": 100,
+                        "min": 1,
+                        "max": 100,
+                        "tooltip": "JPEG / WebP / AVIF quality. Hidden for PNG/TIFF.",
+                    },
+                ),
+                "lossless": (
+                    "BOOLEAN",
+                    {"default": True, "tooltip": "Lossless WebP/AVIF. Ignored for other formats."},
+                ),
+                "png_compress_level": (
+                    "INT",
+                    {"default": 4, "min": 0, "max": 9, "tooltip": "PNG zlib level (0=fast, 9=smallest)."},
+                ),
+                "effort": (
+                    "INT",
+                    {
+                        "default": 4,
+                        "min": 0,
+                        "max": 9,
+                        "tooltip": "Encoder CPU effort for WebP (0-6) / AVIF (0-9).",
+                    },
+                ),
+                "remove_metadata": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "Strip prompt/workflow metadata. Also respects --disable_metadata.",
+                    },
+                ),
+                "iterate_mode": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": "ON: overwrite one scratch file (no output clutter). "
+                        "Use the Save to Assets button to promote a keeper with a unique name. "
+                        "OFF: normal unique saves into output/ (native Assets behavior).",
+                    },
+                ),
+            },
+            "hidden": {
+                "prompt": "PROMPT",
+                "extra_pnginfo": "EXTRA_PNGINFO",
+                "unique_id": "UNIQUE_ID",
+            },
+        }
+
+    def save_images(
+        self,
+        images,
+        filename_pattern: str = "{date:%Y-%m-%d}/{seed}_ComfyUI",
+        format: str = "png",
+        quality: int = 100,
+        lossless: bool = True,
+        png_compress_level: int = 4,
+        effort: int = 4,
+        remove_metadata: bool = False,
+        iterate_mode: bool = False,
+        prompt: dict | None = None,
+        extra_pnginfo: dict | None = None,
+        unique_id: str | None = None,
+    ):
+        fmt = (format or "png").lower()
+        if fmt == "jpeg":
+            fmt = "jpg"
+
+        disable_meta = bool(remove_metadata or getattr(args, "disable_metadata", False))
+        meta_prompt = None if disable_meta else prompt
+        meta_extra = None if disable_meta else extra_pnginfo
+
+        height = int(images[0].shape[0])
+        width = int(images[0].shape[1])
+        batch_size = len(images)
+        uid = str(unique_id or "0")
+
+        results: list[dict[str, Any]] = []
+        last_bytes: bytes | None = None
+        scratch_path = ""
+        scratch_filename = ""
+        scratch_subfolder = ""
+        folder_type = "output"
+
+        if iterate_mode:
+            # One scratch in temp/ — output/ does not grow; preview via type=temp
+            folder_type = "temp"
+            base_dir = folder_paths.get_temp_directory()
+            os.makedirs(base_dir, exist_ok=True)
+            scratch_filename = f"AIS_iterate_{uid}.{fmt}"
+            scratch_subfolder = ""
+            scratch_path = os.path.join(base_dir, scratch_filename)
+
+            # Only keep last frame of the batch in scratch (typical iterate use)
+            image = images[-1]
+            data = encode_image(
+                image,
+                fmt=fmt,
+                quality=quality,
+                lossless=lossless,
+                png_compress_level=png_compress_level,
+                effort=effort,
+                remove_metadata=disable_meta,
+                prompt=meta_prompt,
+                extra_pnginfo=meta_extra,
+            )
+            with open(scratch_path, "wb") as f:
+                f.write(data)
+            last_bytes = data
+            results.append(
+                {
+                    "filename": scratch_filename,
+                    "subfolder": scratch_subfolder,
+                    "type": folder_type,
+                }
+            )
+
+            put_session(
+                IterateSession(
+                    unique_id=uid,
+                    scratch_path=scratch_path,
+                    scratch_filename=scratch_filename,
+                    scratch_subfolder=scratch_subfolder,
+                    folder_type=folder_type,
+                    fmt=fmt,
+                    filename_pattern=filename_pattern,
+                    quality=quality,
+                    lossless=lossless,
+                    png_compress_level=png_compress_level,
+                    effort=effort,
+                    remove_metadata=disable_meta,
+                    prompt=prompt,
+                    extra_pnginfo=extra_pnginfo,
+                    width=width,
+                    height=height,
+                    last_bytes=last_bytes,
+                )
+            )
+        else:
+            for batch_index, image in enumerate(images):
+                prefix = apply_filename_pattern(
+                    filename_pattern,
+                    prompt=prompt,
+                    width=width,
+                    height=height,
+                    counter=1,
+                    batch_index=batch_index,
+                    batch_size=batch_size,
+                )
+                output_dir = folder_paths.get_output_directory()
+                full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+                    prefix, output_dir, width, height
+                )
+                filename = filename.replace("%batch_num%", str(batch_index))
+                file = f"{filename}_{counter:05}_.{fmt}"
+                abs_path = os.path.join(full_output_folder, file)
+
+                data = encode_image(
+                    image,
+                    fmt=fmt,
+                    quality=quality,
+                    lossless=lossless,
+                    png_compress_level=png_compress_level,
+                    effort=effort,
+                    remove_metadata=disable_meta,
+                    prompt=meta_prompt,
+                    extra_pnginfo=meta_extra,
+                )
+                with open(abs_path, "wb") as f:
+                    f.write(data)
+
+                results.append(
+                    {
+                        "filename": file,
+                        "subfolder": subfolder,
+                        "type": "output",
+                    }
+                )
+
+        return {"ui": {"images": results}, "result": (images,)}
+
+
+NODE_CLASS_MAPPINGS = {
+    "AdvancedImageSaver": AdvancedImageSaver,
+}
+
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "AdvancedImageSaver": "Advanced Image Saver",
+}
