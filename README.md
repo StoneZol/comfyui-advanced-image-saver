@@ -12,7 +12,7 @@ Encoding prefers **pyvips** (same engine as Sharp), with Pillow fallback.
 | Quality | `quality` for JPG/WebP/AVIF; `png_compress_level` for PNG; `lossless` + `effort` for WebP/AVIF |
 | Metadata | Embed or strip Comfy prompt/workflow (native layout → PNG/WebP/AVIF drag-and-drop restore) |
 | Filename pattern | `{seed}`, `{steps}`, `{cfg}`, `{date:%Y-%m-%d}`, … — see **Info** on the node |
-| `iterate_mode` | **OFF**: unique files in `output/` (native Assets). **ON**: overwrite scratch in `temp/`; **Save to Assets** copies current image to unique `output/` + registers via `register_file_in_place` (no new generation) |
+| `iterate_mode` | **OFF**: unique files in `output/` (native Assets). **ON**: overwrite scratch in `temp/`; **Save to Assets** copies current image to unique `output/`, registers it, and injects a history job so the Assets sidebar updates — no new generation |
 | Info | In-node **Info** modal with tokens, limits (e.g. WebP max side 16383), and mode notes |
 
 ## Install

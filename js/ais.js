@@ -181,55 +181,31 @@ function hookWidget(node, name, fn) {
 }
 
 async function promoteToAssets(node) {
-  console.log("[AIS] Save to Assets clicked, node.id=", node.id);
   try {
-    const payload = { unique_id: String(node.id) };
-    console.log("[AIS] POST /ais/promote", payload);
     const res = await api.fetchApi("/ais/promote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ unique_id: String(node.id) }),
     });
-    const text = await res.text();
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch (_) {
-      console.error("[AIS] non-JSON response", res.status, text);
-      alert(`Save to Assets failed: HTTP ${res.status}\n${text.slice(0, 400)}`);
-      return;
-    }
-    console.log("[AIS] promote response", res.status, data);
+    const data = await res.json();
     if (!data.ok) {
-      alert(`Save to Assets failed: ${data.error || res.status}`);
+      console.error("[AIS] promote failed", data);
       return;
     }
-    const where = data.subfolder ? `${data.subfolder}/${data.filename}` : data.filename;
-    if (data.ingested) {
-      console.log("[AIS] registered OK", data.ingest, "job_id=", data.job_id);
-      // GraphView listens for this → assetsStore.updateHistory()
+    // GraphView listens → assetsStore.updateHistory()
+    if (data.job_id) {
       try {
         api.dispatchEvent(
           new CustomEvent("execution_success", {
             detail: { prompt_id: data.job_id, timestamp: Date.now() },
           })
         );
-        console.log("[AIS] dispatched execution_success for Assets refresh");
-      } catch (e) {
-        console.warn("[AIS] could not dispatch execution_success", e);
+      } catch (_) {
+        /* ignore */
       }
-      app.ui?.showMessage?.(`Saved + Assets: ${where}`);
-      if (!app.ui?.showMessage) alert(`Saved + Assets:\n${where}`);
-    } else {
-      console.warn("[AIS] disk OK, Assets register failed", data.ingest);
-      alert(
-        `Saved to output:\n${where}\n\nAssets register failed — see Comfy console [AIS] lines.\n` +
-          `${data.ingest?.error || JSON.stringify(data.ingest || {}, null, 2)}`
-      );
     }
   } catch (err) {
     console.error("[AIS] promote exception", err);
-    alert(`Save to Assets failed: ${err}`);
   }
 }
 
