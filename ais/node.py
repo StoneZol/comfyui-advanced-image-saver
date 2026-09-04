@@ -16,6 +16,74 @@ from .session import IterateSession, put_session
 logger = logging.getLogger("ais")
 
 
+def _encode_kwargs(
+    *,
+    fmt: str,
+    quality: int,
+    lossless: bool,
+    png_compress_level: int,
+    effort: int,
+    disable_meta: bool,
+    meta_prompt,
+    meta_extra,
+) -> dict[str, Any]:
+    return dict(
+        fmt=fmt,
+        quality=quality,
+        lossless=lossless,
+        png_compress_level=png_compress_level,
+        effort=effort,
+        remove_metadata=disable_meta,
+        prompt=meta_prompt,
+        extra_pnginfo=meta_extra,
+    )
+
+
+def _save_unique_outputs(
+    images,
+    *,
+    filename_pattern: str,
+    prompt: dict | None,
+    width: int,
+    height: int,
+    fmt: str,
+    enc_kwargs: dict[str, Any],
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    batch_size = len(images)
+    output_dir = folder_paths.get_output_directory()
+
+    for batch_index, image in enumerate(images):
+        prefix = apply_filename_pattern(
+            filename_pattern,
+            prompt=prompt,
+            width=width,
+            height=height,
+            counter=1,
+            batch_index=batch_index,
+            batch_size=batch_size,
+        )
+        full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+            prefix, output_dir, width, height
+        )
+        filename = filename.replace("%batch_num%", str(batch_index))
+        file = f"{filename}_{counter:05}_.{fmt}"
+        abs_path = os.path.join(full_output_folder, file)
+
+        data = encode_image(image, **enc_kwargs)
+        with open(abs_path, "wb") as f:
+            f.write(data)
+
+        results.append(
+            {
+                "filename": file,
+                "subfolder": subfolder,
+                "type": "output",
+            }
+        )
+    return results
+
+
 class AdvancedImageSaver:
     RETURN_TYPES = ("IMAGE",)
     RETURN_NAMES = ("images",)
@@ -80,7 +148,8 @@ class AdvancedImageSaver:
                     {
                         "default": False,
                         "tooltip": "ON: overwrite one scratch file (no output clutter). "
-                        "Use the Save to Assets button to promote a keeper with a unique name. "
+                        "Use the Save to Assets button to promote a keeper with a unique name "
+                        "(no new generation). "
                         "OFF: normal unique saves into output/ (native Assets behavior).",
                     },
                 ),
@@ -114,59 +183,39 @@ class AdvancedImageSaver:
         disable_meta = bool(remove_metadata or getattr(args, "disable_metadata", False))
         meta_prompt = None if disable_meta else prompt
         meta_extra = None if disable_meta else extra_pnginfo
+        enc_kwargs = _encode_kwargs(
+            fmt=fmt,
+            quality=quality,
+            lossless=lossless,
+            png_compress_level=png_compress_level,
+            effort=effort,
+            disable_meta=disable_meta,
+            meta_prompt=meta_prompt,
+            meta_extra=meta_extra,
+        )
 
         height = int(images[0].shape[0])
         width = int(images[0].shape[1])
-        batch_size = len(images)
         uid = str(unique_id or "0")
 
-        results: list[dict[str, Any]] = []
-        last_bytes: bytes | None = None
-        scratch_path = ""
-        scratch_filename = ""
-        scratch_subfolder = ""
-        folder_type = "output"
-
         if iterate_mode:
-            # One scratch in temp/ — output/ does not grow; preview via type=temp
-            folder_type = "temp"
             base_dir = folder_paths.get_temp_directory()
             os.makedirs(base_dir, exist_ok=True)
             scratch_filename = f"AIS_iterate_{uid}.{fmt}"
-            scratch_subfolder = ""
             scratch_path = os.path.join(base_dir, scratch_filename)
 
-            # Only keep last frame of the batch in scratch (typical iterate use)
             image = images[-1]
-            data = encode_image(
-                image,
-                fmt=fmt,
-                quality=quality,
-                lossless=lossless,
-                png_compress_level=png_compress_level,
-                effort=effort,
-                remove_metadata=disable_meta,
-                prompt=meta_prompt,
-                extra_pnginfo=meta_extra,
-            )
+            data = encode_image(image, **enc_kwargs)
             with open(scratch_path, "wb") as f:
                 f.write(data)
-            last_bytes = data
-            results.append(
-                {
-                    "filename": scratch_filename,
-                    "subfolder": scratch_subfolder,
-                    "type": folder_type,
-                }
-            )
 
             put_session(
                 IterateSession(
                     unique_id=uid,
                     scratch_path=scratch_path,
                     scratch_filename=scratch_filename,
-                    scratch_subfolder=scratch_subfolder,
-                    folder_type=folder_type,
+                    scratch_subfolder="",
+                    folder_type="temp",
                     fmt=fmt,
                     filename_pattern=filename_pattern,
                     quality=quality,
@@ -178,50 +227,29 @@ class AdvancedImageSaver:
                     extra_pnginfo=extra_pnginfo,
                     width=width,
                     height=height,
-                    last_bytes=last_bytes,
+                    last_bytes=data,
                 )
             )
-        else:
-            for batch_index, image in enumerate(images):
-                prefix = apply_filename_pattern(
-                    filename_pattern,
-                    prompt=prompt,
-                    width=width,
-                    height=height,
-                    counter=1,
-                    batch_index=batch_index,
-                    batch_size=batch_size,
-                )
-                output_dir = folder_paths.get_output_directory()
-                full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
-                    prefix, output_dir, width, height
-                )
-                filename = filename.replace("%batch_num%", str(batch_index))
-                file = f"{filename}_{counter:05}_.{fmt}"
-                abs_path = os.path.join(full_output_folder, file)
 
-                data = encode_image(
-                    image,
-                    fmt=fmt,
-                    quality=quality,
-                    lossless=lossless,
-                    png_compress_level=png_compress_level,
-                    effort=effort,
-                    remove_metadata=disable_meta,
-                    prompt=meta_prompt,
-                    extra_pnginfo=meta_extra,
-                )
-                with open(abs_path, "wb") as f:
-                    f.write(data)
+            # No type=temp/output → Desktop won't spam Assets every run.
+            # Preview via /ais/scratch; Save to Assets → /ais/promote (no re-gen).
+            return {
+                "ui": {
+                    "images": [],
+                    "ais_iterate": [{"unique_id": uid, "fmt": fmt}],
+                },
+                "result": (images,),
+            }
 
-                results.append(
-                    {
-                        "filename": file,
-                        "subfolder": subfolder,
-                        "type": "output",
-                    }
-                )
-
+        results = _save_unique_outputs(
+            images,
+            filename_pattern=filename_pattern,
+            prompt=prompt,
+            width=width,
+            height=height,
+            fmt=fmt,
+            enc_kwargs=enc_kwargs,
+        )
         return {"ui": {"images": results}, "result": (images,)}
 
 

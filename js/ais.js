@@ -11,8 +11,9 @@ const INFO_HTML = `
   <h3>iterate_mode</h3>
   <ul>
     <li><b>OFF</b> — unique files in <code>output/</code>, native Assets indexing (like Save Image).</li>
-    <li><b>ON</b> — overwrite one scratch file in <code>temp/</code> (output folder does not grow).
-        Use <b>Save to Assets</b> to promote the current image to a unique <code>output/</code> file.</li>
+    <li><b>ON</b> — overwrite one scratch file in <code>temp/</code> (no output clutter, no Assets spam).
+        <b>Save to Assets</b> copies the current scratch to a unique <code>output/</code> file and
+        registers it in Assets — <b>without</b> starting a new generation.</li>
   </ul>
 
   <h3>Filename pattern</h3>
@@ -180,24 +181,54 @@ function hookWidget(node, name, fn) {
 }
 
 async function promoteToAssets(node) {
-  const btn = node._aisPromoteWidget;
+  console.log("[AIS] Save to Assets clicked, node.id=", node.id);
   try {
+    const payload = { unique_id: String(node.id) };
+    console.log("[AIS] POST /ais/promote", payload);
     const res = await api.fetchApi("/ais/promote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ unique_id: String(node.id) }),
+      body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (_) {
+      console.error("[AIS] non-JSON response", res.status, text);
+      alert(`Save to Assets failed: HTTP ${res.status}\n${text.slice(0, 400)}`);
+      return;
+    }
+    console.log("[AIS] promote response", res.status, data);
     if (!data.ok) {
       alert(`Save to Assets failed: ${data.error || res.status}`);
       return;
     }
-    app.ui?.showMessage?.(`Saved ${data.filename}` + (data.ingested ? " → Assets" : ""));
-    if (!app.ui?.showMessage) {
-      console.log("[AIS] promoted", data);
+    const where = data.subfolder ? `${data.subfolder}/${data.filename}` : data.filename;
+    if (data.ingested) {
+      console.log("[AIS] registered OK", data.ingest, "job_id=", data.job_id);
+      // GraphView listens for this → assetsStore.updateHistory()
+      try {
+        api.dispatchEvent(
+          new CustomEvent("execution_success", {
+            detail: { prompt_id: data.job_id, timestamp: Date.now() },
+          })
+        );
+        console.log("[AIS] dispatched execution_success for Assets refresh");
+      } catch (e) {
+        console.warn("[AIS] could not dispatch execution_success", e);
+      }
+      app.ui?.showMessage?.(`Saved + Assets: ${where}`);
+      if (!app.ui?.showMessage) alert(`Saved + Assets:\n${where}`);
+    } else {
+      console.warn("[AIS] disk OK, Assets register failed", data.ingest);
+      alert(
+        `Saved to output:\n${where}\n\nAssets register failed — see Comfy console [AIS] lines.\n` +
+          `${data.ingest?.error || JSON.stringify(data.ingest || {}, null, 2)}`
+      );
     }
   } catch (err) {
-    console.error(err);
+    console.error("[AIS] promote exception", err);
     alert(`Save to Assets failed: ${err}`);
   }
 }
@@ -211,6 +242,23 @@ function applyDefaultSize(node) {
   const w = Math.max(node.size?.[0] || 0, DEFAULT_SIZE[0]);
   const h = Math.max(node.size?.[1] || 0, DEFAULT_SIZE[1]);
   node.setSize([w, h]);
+}
+
+function loadIteratePreview(node, uniqueId) {
+  const uid = String(uniqueId ?? node.id);
+  const url = api.apiURL(`/ais/scratch?unique_id=${encodeURIComponent(uid)}&t=${Date.now()}`);
+  const img = new Image();
+  img.onload = () => {
+    node.imgs = [img];
+    node.images = undefined;
+    // Keep room for the bitmap; don't shrink after load
+    growToFitWidgets(node);
+    node.setDirtyCanvas?.(true, true);
+  };
+  img.onerror = () => {
+    console.warn("[AIS] failed to load iterate scratch preview", url);
+  };
+  img.src = url;
 }
 
 function attachToolbar(node) {
@@ -265,6 +313,17 @@ app.registerExtension({
         syncFormatWidgets(this);
         syncPromoteVisibility(this);
       });
+      return r;
+    };
+
+    const onExecuted = nodeType.prototype.onExecuted;
+    nodeType.prototype.onExecuted = function (message) {
+      const r = onExecuted?.apply(this, arguments);
+      // iterate_mode: backend returns ais_iterate + empty images (no Assets spam)
+      const iter = message?.ais_iterate?.[0];
+      if (iter) {
+        loadIteratePreview(this, iter.unique_id ?? this.id);
+      }
       return r;
     };
   },
