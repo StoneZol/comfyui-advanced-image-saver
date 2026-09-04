@@ -62,6 +62,7 @@ def _resolve_token(
     batch_index: int,
     batch_size: int,
     now: datetime,
+    image_format: str = "",
 ) -> str:
     name_l = name.lower()
 
@@ -83,6 +84,11 @@ def _resolve_token(
         return now.strftime(fmt or "%H%M%S")
     if name_l == "datetime":
         return now.strftime(fmt or "%Y%m%d-%H%M%S")
+    if name_l in ("format", "fmt", "ext"):
+        f = (image_format or "png").lower()
+        if f == "jpeg":
+            f = "jpg"
+        return f
 
     aliases = _WIDGET_ALIASES.get(name_l, (name_l,))
     for alias in aliases:
@@ -109,9 +115,10 @@ def apply_filename_pattern(
     batch_index: int = 0,
     batch_size: int = 1,
     now: datetime | None = None,
+    image_format: str = "",
 ) -> str:
     """
-    Expand `{seed}`, `{steps}`, `{date:%Y-%m-%d}`, etc.
+    Expand `{seed}`, `{steps}`, `{date:%Y-%m-%d}`, `{format}`, etc.
 
     Unknown tokens become `unknown`. Result is a path-ish prefix
     (may contain `/` for subfolders); caller should still run it through
@@ -134,6 +141,7 @@ def apply_filename_pattern(
             batch_index=batch_index,
             batch_size=batch_size,
             now=now,
+            image_format=image_format,
         )
 
     expanded = _TOKEN_RE.sub(repl, pattern)

@@ -1,19 +1,20 @@
 # Advanced Image Saver
 
-ComfyUI custom node: save images as **PNG / JPG / WebP / AVIF / TIFF** with quality controls, optional workflow metadata, `{seed}`-style filename patterns, and **iterate_mode** (overwrite one scratch file, then promote keepers to Assets).
+ComfyUI custom node for saving images as **PNG / JPG / WebP / AVIF / TIFF** with quality controls, optional workflow metadata, `{seed}`-style filename patterns, **iterate_mode**, and re-encode-without-regen (**Save New** / **Save to Assets**).
 
 Encoding prefers **pyvips** (same engine as Sharp), with Pillow fallback.
 
+![Advanced Image Saver node](docs/0.png)
+
 ## Features
 
-| Feature | Behavior |
-| --- | --- |
-| Formats | `png`, `jpg`, `webp`, `avif`, `tiff` |
-| Quality | `quality` for JPG/WebP/AVIF; `png_compress_level` for PNG; `lossless` + `effort` for WebP/AVIF |
-| Metadata | Embed or strip Comfy prompt/workflow (native layout → PNG/WebP/AVIF drag-and-drop restore) |
-| Filename pattern | `{seed}`, `{steps}`, `{cfg}`, `{date:%Y-%m-%d}`, … — see **Info** on the node |
-| `iterate_mode` | **OFF**: unique files in `output/` + **Save New** to re-encode last frame with other format/meta. **ON**: overwrite scratch in `temp/`; **Save to Assets** re-encodes into unique `output/` (no new generation) |
-| Info | In-node **Info** modal with tokens, limits (e.g. WebP max side 16383), and mode notes |
+- **Formats** — `png`, `jpg`, `webp`, `avif`, `tiff` (format-specific widgets hide automatically)
+- **Quality / compression / effort** — explained in the in-node **Info** modal (min ↔ max, what actually changes quality vs only size/speed)
+- **Metadata** — keep or strip Comfy prompt/workflow. **DnD restore** works for **PNG / WebP / AVIF**. **JPG**: EXIF may still be written, but ComfyUI opens Load Image on drop (frontend does not parse JPEG workflow meta). **TIFF**: no workflow meta.
+- **Filename pattern** — `{seed}`, `{date:%Y-%m-%d}`, `{cfg}`, … plus **Open Output Folder**
+- **iterate_mode OFF** — unique files in `output/` (native Assets); **Save New** re-encodes the **last** frame with new format/meta (no re-gen)
+- **iterate_mode ON** — one scratch file in `temp/` (no output clutter); **Save to Assets** promotes a keeper the same way
+- **Batching** — queue still saves all frames when iterate is OFF; **Save New / Save to Assets** only work on the **last** image. For full-batch re-save use native Save Image.
 
 ## Install
 
@@ -29,11 +30,34 @@ Restart ComfyUI. Node menu: **image → Advanced Image Saver**.
 
 > If `pyvips` fails to load, the node still runs via Pillow (AVIF may need an extra plugin or a working pyvips build).
 
-## iterate_mode
+## Quick use
 
-1. Leave **iterate_mode** off for normal unique saves into `output/`. After a run you can change format/meta and click **Save New** (same pixels, new file).
-2. Turn it **on** while tuning: each run overwrites `temp/AIS_iterate_<nodeId>.<ext>` — `output/` does not fill up.
-3. When you like a frame, tweak format / quality / `remove_metadata` if you want, then click **Save to Assets** → re-encodes from cached pixels (no re-gen) → unique `output/` file + Assets.
+1. Connect `images`, set `filename_pattern` / `format` / metadata as you like.
+2. **Queue** as usual.
+3. Want another format or strip meta **without regenerating**?
+   - `iterate_mode` **OFF** → change widgets → **Save New**
+   - `iterate_mode` **ON** → change widgets → **Save to Assets**
+4. **Open Output Folder** opens Explorer/Finder at the folder your pattern would write to (creates date subfolders if needed).
+5. **Info** — tokens, format limits (e.g. WebP max side **16383**), quality/compression/effort cheat sheet.
+
+### iterate_mode
+
+| Mode | On queue | Manual button |
+| --- | --- | --- |
+| **OFF** | Unique file(s) under `output/` (full batch) | **Save New** — another unique file from **last** frame only |
+| **ON** | Overwrites `temp/AIS_iterate_<nodeId>.<ext>` (last frame; no Assets spam) | **Save to Assets** — unique `output/` + Assets from **last** frame |
+
+**Batch note:** this node is for single-image iterate/re-encode. On queue with iterate OFF every batch frame is written; **Save New / Save to Assets** only re-encode the **last** picture. Cleared on Comfy restart — run once again after restart.
+
+### Filename pattern (short)
+
+Tokens: `{seed}` `{steps}` `{cfg}` `{sampler}` `{scheduler}` `{denoise}` `{model}` `{checkpoint}` `{width}` `{height}` `{date}` `{time}` `{datetime}` `{counter}` `{batch}` `{format}` (`{fmt}` / `{ext}`).
+
+Optional format: `{date:%Y-%m-%d}`, `{seed:05d}`. Use `/` for subfolders. Missing tokens → `unknown`.
+
+Example: `{date:%Y-%m-%d}/{seed}_{format}_shot`
+
+Full list + encode settings: click **Info** on the node.
 
 ## License
 

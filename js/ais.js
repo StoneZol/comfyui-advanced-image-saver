@@ -18,22 +18,35 @@ const INFO_HTML = `
         settings into a unique <code>output/</code> file — <b>without</b> a new generation.</li>
   </ul>
 
+  <h3>Batching</h3>
+  <p>This node is aimed at <b>single-image</b> save/iterate workflows.</p>
+  <ul>
+    <li>On queue with <code>iterate_mode</code> <b>OFF</b>, a batch still writes <b>every</b> frame to <code>output/</code> (like native Save Image).</li>
+    <li><b>Save New</b> / <b>Save to Assets</b> only re-encode the <b>last</b> image in the batch.
+        Earlier frames are not kept in the pixel cache.</li>
+    <li>For full-batch re-saves, use native Save Image (or save one frame at a time).</li>
+  </ul>
+
   <h3>Filename pattern</h3>
   <p>Tokens: <code>{seed}</code> <code>{steps}</code> <code>{cfg}</code> <code>{sampler}</code>
   <code>{scheduler}</code> <code>{denoise}</code> <code>{model}</code> <code>{checkpoint}</code>
   <code>{width}</code> <code>{height}</code> <code>{date}</code> <code>{time}</code>
-  <code>{datetime}</code> <code>{counter}</code> <code>{batch}</code>.</p>
+  <code>{datetime}</code> <code>{counter}</code> <code>{batch}</code>
+  <code>{format}</code> (aliases <code>{fmt}</code> <code>{ext}</code> — e.g. <code>png</code>/<code>webp</code>;
+  handy when OS hides file extensions).</p>
   <p>Optional format: <code>{date:%Y-%m-%d}</code>, <code>{seed:05d}</code>. Use <code>/</code> for subfolders.</p>
   <p>Missing tokens become <code>unknown</code>.</p>
-  <p>Example: <code>{date:%Y-%m-%d}/{seed}_{cfg}_shot</code></p>
+  <p>Example: <code>{date:%Y-%m-%d}/{seed}_{format}_shot</code></p>
 
   <h3>Formats &amp; limits</h3>
   <ul>
     <li><b>PNG</b> — always lossless. Best for workflow drag-and-drop.</li>
-    <li><b>JPG</b> — no alpha (flattened on white). Workflow DnD not native.</li>
-    <li><b>WebP</b> — max side <b>16383px</b>. Native DnD if metadata kept.</li>
+    <li><b>JPG</b> — no alpha (flattened on white). We still write Comfy EXIF when metadata is kept,
+        but <b>ComfyUI will not restore the workflow on drag-and-drop</b> — dropping a JPG creates
+        a Load Image node instead (frontend limitation, not this node). Use PNG/WebP/AVIF for DnD restore.</li>
+    <li><b>WebP</b> — max side <b>16383px</b>. Native DnD restore if metadata kept.</li>
     <li><b>AVIF</b> — usually smaller than WebP, slower encode. Native DnD if metadata kept. Needs pyvips/libheif.</li>
-    <li><b>TIFF</b> — archival; DnD workflow restore not native.</li>
+    <li><b>TIFF</b> — archival; no workflow metadata / DnD restore.</li>
   </ul>
 
   <h3>Quality / compression / effort</h3>
@@ -56,7 +69,17 @@ const INFO_HTML = `
 
   <h3>Metadata</h3>
   <p><code>remove_metadata</code> strips prompt/workflow. Also respects Comfy <code>--disable-metadata</code>.
-  Embedded metadata follows Comfy’s native layout so PNG/WebP/AVIF drag-and-drop restore works without a custom handler.</p>
+  For <b>PNG / WebP / AVIF</b>, embedded metadata follows Comfy’s native layout so drag-and-drop
+  restores the workflow. <b>JPG</b> may contain the same EXIF tags, but the ComfyUI frontend does not
+  read them on drop — you get Load Image, not the graph.</p>
+
+  <h3>Buttons</h3>
+  <ul>
+    <li><b>Save New</b> / <b>Save to Assets</b> — re-encode the <b>last</b> cached frame with current settings
+        (see iterate_mode / Batching).</li>
+    <li><b>Open Output Folder</b> — opens the OS file manager at the folder where this node’s
+        <code>filename_pattern</code> would write (creates the date subfolder if needed).</li>
+  </ul>
 
   <h3>Engine</h3>
   <p>Encoding prefers <b>pyvips</b> (same engine as Sharp). Falls back to Pillow if pyvips is missing.</p>
@@ -246,6 +269,64 @@ async function promoteToAssets(node) {
   }
 }
 
+async function tryDesktopOpenPath(absPath) {
+  if (!absPath) return false;
+  const bridges = [window.electronAPI, window.api].filter(Boolean);
+  for (const bridge of bridges) {
+    try {
+      if (typeof bridge.openPath === "function") {
+        await bridge.openPath(absPath);
+        return true;
+      }
+    } catch (err) {
+      console.warn("[AIS] desktop openPath failed", err);
+    }
+  }
+  // Fallback: relative to Comfy basePath via openFolder-style helpers is not
+  // exposed for arbitrary subfolders — server open handles that.
+  return false;
+}
+
+async function openOutputFolder(node) {
+  const payload = {
+    unique_id: String(node.id),
+    filename_pattern: widgetValue(
+      node,
+      "filename_pattern",
+      "{date:%Y-%m-%d}/{seed}_ComfyUI"
+    ),
+    format: widgetValue(node, "format", "png"),
+  };
+  try {
+    // Resolve + mkdir only; Desktop electron open brings Explorer to foreground
+    const res = await api.fetchApi("/ais/open_output", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, open: false }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      console.error("[AIS] open_output failed", data);
+      return;
+    }
+    if (await tryDesktopOpenPath(data.folder)) {
+      return;
+    }
+    // Browser / no electronAPI: open from Python (Windows focus-restored)
+    const res2 = await api.fetchApi("/ais/open_output", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, open: true }),
+    });
+    const data2 = await res2.json();
+    if (!data2.ok) {
+      console.error("[AIS] open_output failed", data2);
+    }
+  } catch (err) {
+    console.error("[AIS] open_output exception", err);
+  }
+}
+
 /** Comfortable default: ~2× a stock Save Image footprint. */
 const DEFAULT_SIZE = [420, 520];
 
@@ -279,17 +360,22 @@ function attachToolbar(node) {
   node._aisButtonsAttached = true;
   ensureStyles();
 
-  // Native LiteGraph buttons stay inside the node bounds (unlike a raw DOM bar).
-  const infoW = node.addWidget("button", "Info", null, () => {
-    openInfoModal();
-  });
-  infoW.serialize = false;
-
+  // Order: Save → Open Output Folder → Info
   const promoteW = node.addWidget("button", "Save New", null, () => {
     promoteToAssets(node);
   });
   promoteW.serialize = false;
   node._aisPromoteWidget = promoteW;
+
+  const openFolderW = node.addWidget("button", "Open Output Folder", null, () => {
+    openOutputFolder(node);
+  });
+  openFolderW.serialize = false;
+
+  const infoW = node.addWidget("button", "Info", null, () => {
+    openInfoModal();
+  });
+  infoW.serialize = false;
 
   hookWidget(node, "iterate_mode", () => {
     syncSaveButton(node);

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import platform
+import subprocess
 import time
 import uuid
 from typing import Any
@@ -40,6 +42,151 @@ def _owner_id(request: web.Request) -> str:
         return um.get_request_user_id(request) or ""
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _open_in_file_manager(folder: str) -> None:
+    """Open a directory in the OS file manager (Explorer / Finder / xdg-open)."""
+    folder = os.path.abspath(folder)
+    os.makedirs(folder, exist_ok=True)
+    system = platform.system()
+    if system == "Windows":
+        _open_folder_windows(folder)
+    elif system == "Darwin":
+        subprocess.Popen(["open", folder], close_fds=True)
+    else:
+        subprocess.Popen(["xdg-open", folder], close_fds=True)
+
+
+def _open_folder_windows(folder: str) -> None:
+    """
+    Open Explorer and try to bring it to the foreground.
+
+    os.startfile from the Comfy server often leaves Explorer behind the Desktop
+    Electron window; ShellExecute + focus restore fixes that in most cases.
+    """
+    import ctypes
+    import time
+
+    folder = os.path.normpath(folder)
+
+    try:
+        # show_cmd=1 → SW_SHOWNORMAL (Python 3.10+)
+        os.startfile(folder, operation="explore", show_cmd=1)  # type: ignore[call-arg]
+    except TypeError:
+        try:
+            os.startfile(folder, "explore")  # type: ignore[call-arg]
+        except Exception:  # noqa: BLE001
+            os.startfile(folder)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        # ShellExecuteW with SW_SHOWNORMAL
+        SW_SHOWNORMAL = 1
+        rc = int(
+            ctypes.windll.shell32.ShellExecuteW(  # type: ignore[attr-defined]
+                None, "explore", folder, None, None, SW_SHOWNORMAL
+            )
+        )
+        if rc <= 32:
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", folder],
+                close_fds=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+
+    try:
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY
+    except Exception:  # noqa: BLE001
+        pass
+
+    # Brief wait so the new Explorer window exists, then raise it
+    time.sleep(0.35)
+    _focus_explorer_window(folder)
+
+
+def _focus_explorer_window(folder: str) -> None:
+    """Restore + foreground the Explorer window that shows this folder."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    folder_name = os.path.basename(folder.rstrip("\\/")) or folder
+    EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    matches: list[int] = []
+
+    @EnumWindowsProc
+    def _enum(hwnd, _lparam):  # noqa: ANN001
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        title_buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, title_buf, length + 1)
+        if folder_name.lower() not in title_buf.value.lower():
+            return True
+        class_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, class_buf, 256)
+        if class_buf.value in ("CabinetWClass", "ExploreWClass"):
+            matches.append(int(hwnd))
+        return True
+
+    try:
+        user32.EnumWindows(_enum, 0)
+    except Exception:  # noqa: BLE001
+        return
+    if not matches:
+        return
+
+    hwnd = matches[0]
+    SW_RESTORE = 9
+    user32.ShowWindow(hwnd, SW_RESTORE)
+
+    fg = user32.GetForegroundWindow()
+    fg_tid = user32.GetWindowThreadProcessId(fg, None)
+    cur_tid = kernel32.GetCurrentThreadId()
+    target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+
+    attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+    attached_tg = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        try:
+            user32.SetActiveWindow(hwnd)
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        if attached_tg:
+            user32.AttachThreadInput(cur_tid, target_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+
+def _resolve_output_folder(
+    *,
+    filename_pattern: str,
+    prompt: dict | None,
+    width: int,
+    height: int,
+    image_format: str = "png",
+) -> str:
+    """Folder where the next unique save would land (pattern subfolders included)."""
+    prefix = apply_filename_pattern(
+        filename_pattern,
+        prompt=prompt,
+        width=width or 64,
+        height=height or 64,
+        counter=1,
+        batch_index=0,
+        batch_size=1,
+        image_format=image_format,
+    )
+    output_dir = folder_paths.get_output_directory()
+    full_output_folder, _, _, _, _ = folder_paths.get_save_image_path(
+        prefix, output_dir, width or 64, height or 64
+    )
+    return full_output_folder
 
 
 def _register_in_place(abs_path: str, *, owner_id: str = "") -> dict[str, Any]:
@@ -250,6 +397,7 @@ def _register_routes() -> None:
             counter=1,
             batch_index=0,
             batch_size=1,
+            image_format=fmt,
         )
         output_dir = folder_paths.get_output_directory()
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
@@ -278,8 +426,51 @@ def _register_routes() -> None:
             }
         )
 
+    @routes.post(f"{API_PREFIX}/open_output")
+    async def open_output(request: web.Request) -> web.Response:
+        """Open Explorer/Finder at the folder where saves from this pattern land."""
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+
+        unique_id = str(body.get("unique_id", "")).strip()
+        session = get_session(unique_id) if unique_id else None
+
+        filename_pattern = str(
+            body.get("filename_pattern")
+            or (session.filename_pattern if session else "")
+            or "{date:%Y-%m-%d}/{seed}_ComfyUI"
+        )
+        prompt = session.prompt if session else None
+        width = int(session.width) if session and session.width else 64
+        height = int(session.height) if session and session.height else 64
+        image_format = str(
+            body.get("format") or (session.fmt if session else "") or "png"
+        ).lower()
+
+        try:
+            folder = _resolve_output_folder(
+                filename_pattern=filename_pattern,
+                prompt=prompt,
+                width=width,
+                height=height,
+                image_format=image_format,
+            )
+            os.makedirs(folder, exist_ok=True)
+            # Client (Comfy Desktop electronAPI.openPath) can open in foreground;
+            # only open from the server when asked.
+            do_open = body.get("open", True)
+            if do_open is not False and do_open != 0 and str(do_open).lower() not in ("false", "0", "no"):
+                _open_in_file_manager(folder)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("AIS open_output failed")
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+        return web.json_response({"ok": True, "folder": folder})
+
     PromptServer.instance._ais_routes_registered = True
-    logger.info("AIS routes: %s/scratch, %s/promote", API_PREFIX, API_PREFIX)
+    logger.info("AIS routes: %s/scratch, %s/promote, %s/open_output", API_PREFIX, API_PREFIX, API_PREFIX)
 
 
 try:

@@ -106,6 +106,7 @@ def _save_unique_outputs(
             counter=1,
             batch_index=batch_index,
             batch_size=batch_size,
+            image_format=fmt,
         )
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             prefix, output_dir, width, height
@@ -149,7 +150,7 @@ class AdvancedImageSaver:
                     {
                         "default": "{date:%Y-%m-%d}/{seed}_ComfyUI",
                         "tooltip": "Tokens: {seed} {steps} {cfg} {sampler} {scheduler} {denoise} "
-                        "{model} {width} {height} {date} {time} {counter} {batch}. "
+                        "{model} {width} {height} {date} {time} {counter} {batch} {format}. "
                         "Use / for subfolders. Click Info on the node for details.",
                     },
                 ),
@@ -193,8 +194,8 @@ class AdvancedImageSaver:
                         "default": False,
                         "tooltip": "ON: overwrite one scratch in temp/ (no output clutter); "
                         "use Save to Assets for keepers. "
-                        "OFF: unique saves to output/; use Save New to re-encode the last "
-                        "frame with different format/meta without regenerating.",
+                        "OFF: unique saves to output/; use Save New to re-encode. "
+                        "Save New / Save to Assets only keep the last batch frame.",
                     },
                 ),
             },

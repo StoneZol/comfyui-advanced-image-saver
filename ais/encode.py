@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .metadata import build_pnginfo, inject_png_text_chunks, rewrap_with_exif
+from .metadata import build_pnginfo, inject_png_text_chunks
 
 logger = logging.getLogger("ais")
 
@@ -87,6 +87,21 @@ def encode_uint8_hwc(
 
     write_meta = (not remove_metadata) and (prompt is not None or extra_pnginfo)
 
+    # WebP/JPEG/AVIF + metadata: encode once via Pillow with Comfy EXIF object.
+    # pyvips→rewrap re-encodes (often lossy) and historically corrupted large EXIF / unicode.
+    if write_meta and fmt in ("jpg", "webp", "avif"):
+        return _encode_pillow(
+            arr,
+            fmt=fmt,
+            quality=quality,
+            lossless=lossless,
+            png_compress_level=png_compress_level,
+            effort=effort,
+            write_meta=True,
+            prompt=prompt,
+            extra_pnginfo=extra_pnginfo,
+        )
+
     if HAS_PYVIPS:
         data = _encode_pyvips(
             arr,
@@ -115,13 +130,6 @@ def encode_uint8_hwc(
 
     if fmt == "png":
         return inject_png_text_chunks(data, prompt, extra_pnginfo)
-
-    if fmt in ("jpg", "webp", "avif"):
-        try:
-            return rewrap_with_exif(data, fmt, prompt, extra_pnginfo)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Failed to attach Comfy EXIF for %s: %s", fmt, exc)
-            return data
 
     # TIFF: keep pyvips bytes; workflow restore not native for TIFF anyway
     return data

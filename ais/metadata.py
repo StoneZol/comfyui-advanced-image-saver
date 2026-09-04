@@ -12,7 +12,9 @@ from PIL.PngImagePlugin import PngInfo
 
 
 def _json_dumps(value: Any) -> str:
-    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    # Match Comfy core: default ensure_ascii=True so EXIF ASCII / PNG tEXt stay 7-bit safe.
+    # ensure_ascii=False + non-ASCII LoRA names corrupts WebP EXIF and breaks DnD restore.
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
 
 
 def build_pnginfo(prompt: dict | None, extra_pnginfo: dict | None) -> PngInfo | None:
@@ -28,11 +30,13 @@ def build_pnginfo(prompt: dict | None, extra_pnginfo: dict | None) -> PngInfo | 
     return meta if has else None
 
 
-def build_comfy_exif(pil_img: Image.Image, prompt: dict | None, extra_pnginfo: dict | None) -> bytes:
+def build_comfy_exif(pil_img: Image.Image, prompt: dict | None, extra_pnginfo: dict | None):
     """
-    Match Comfy ImageSaveHelper WebP EXIF layout so native DnD works:
+    Match Comfy ImageSaveHelper._create_webp_metadata so native DnD works:
       0x0110 Model = prompt:{json}
       0x010F Make  = workflow:{json} (then decrement for more keys)
+
+    Returns a Pillow Exif object (pass directly to Image.save(exif=...)), not bytes.
     """
     exif = pil_img.getexif()
     if prompt is not None:
@@ -42,7 +46,7 @@ def build_comfy_exif(pil_img: Image.Image, prompt: dict | None, extra_pnginfo: d
         for key, value in extra_pnginfo.items():
             exif[tag] = f"{key}:{_json_dumps(value)}"
             tag -= 1
-    return exif.tobytes()
+    return exif
 
 
 def inject_png_text_chunks(png_bytes: bytes, prompt: dict | None, extra_pnginfo: dict | None) -> bytes:
@@ -60,7 +64,8 @@ def inject_png_text_chunks(png_bytes: bytes, prompt: dict | None, extra_pnginfo:
         return png_bytes
 
     def make_text_chunk(key: str, value: str) -> bytes:
-        data = key.encode("latin-1", "replace") + b"\0" + value.encode("latin-1", "replace")
+        # JSON is ASCII-escaped → latin-1 safe (Comfy tEXt convention)
+        data = key.encode("latin-1", "replace") + b"\0" + value.encode("latin-1", "strict")
         return struct.pack(">I", len(data)) + b"tEXt" + data + struct.pack(">I", _crc32(b"tEXt" + data))
 
     out = bytearray(png_bytes[:8])
@@ -91,8 +96,17 @@ def _crc32(data: bytes) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-def rewrap_with_exif(image_bytes: bytes, fmt: str, prompt: dict | None, extra_pnginfo: dict | None) -> bytes:
-    """Open encoded bytes with Pillow and rewrite with Comfy EXIF (webp/jpeg/avif)."""
+def rewrap_with_exif(
+    image_bytes: bytes,
+    fmt: str,
+    prompt: dict | None,
+    extra_pnginfo: dict | None,
+    *,
+    quality: int = 95,
+    lossless: bool = False,
+    effort: int = 4,
+) -> bytes:
+    """Open encoded bytes with Pillow and rewrite with Comfy EXIF (fallback path)."""
     img = Image.open(BytesIO(image_bytes))
     img.load()
     exif = build_comfy_exif(img, prompt, extra_pnginfo)
@@ -100,10 +114,14 @@ def rewrap_with_exif(image_bytes: bytes, fmt: str, prompt: dict | None, extra_pn
     save_fmt = {"jpg": "JPEG", "jpeg": "JPEG", "webp": "WEBP", "avif": "AVIF"}.get(fmt.lower(), fmt.upper())
     kwargs: dict[str, Any] = {"exif": exif}
     if save_fmt == "JPEG":
-        kwargs["quality"] = 95
+        kwargs["quality"] = int(quality)
         kwargs["subsampling"] = 0
+        kwargs["optimize"] = True
     elif save_fmt == "WEBP":
-        kwargs["quality"] = 95
-        kwargs["method"] = 4
+        kwargs["quality"] = int(quality)
+        kwargs["lossless"] = bool(lossless)
+        kwargs["method"] = int(max(0, min(6, effort)))
+    elif save_fmt == "AVIF":
+        kwargs["quality"] = int(quality)
     img.save(buf, format=save_fmt, **kwargs)
     return buf.getvalue()
