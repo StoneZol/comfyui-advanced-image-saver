@@ -469,6 +469,25 @@ function updateIteratePreview(node, result) {
   growToFitWidgets(node);
 }
 
+async function copyIteratePreview(url) {
+  try {
+    // Start the clipboard write during the menu click, even if the PNG is still being fetched.
+    const png = fetch(url).then((response) => {
+      if (!response.ok) throw new Error(`Preview request failed (${response.status})`);
+      return response.blob();
+    });
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+  } catch (error) {
+    console.warn("[AIS] Copy Image failed", error);
+    app.extensionManager?.toast?.add({
+      severity: "warn",
+      summary: "Could not copy image",
+      detail: error.message,
+      life: 4000,
+    });
+  }
+}
+
 app.registerExtension({
   name: EXT_NAME,
   async beforeRegisterNodeDef(nodeType, nodeData) {
@@ -495,6 +514,21 @@ app.registerExtension({
         syncSaveButton(this);
       });
       return r;
+    };
+
+    const getExtraMenuOptions = nodeType.prototype.getExtraMenuOptions;
+    nodeType.prototype.getExtraMenuOptions = function (canvas, options) {
+      const extra = getExtraMenuOptions?.call(this, canvas, options);
+      const preview = this._aisPreview;
+      if (preview?.result && preview.image.naturalWidth &&
+          typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        const url = preview.image.src;
+        options.unshift({
+          content: "Copy Image",
+          callback: () => copyIteratePreview(url),
+        });
+      }
+      return extra;
     };
 
     const onExecuted = nodeType.prototype.onExecuted;

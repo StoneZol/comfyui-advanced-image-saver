@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+
+- Restored the **Copy Image** context menu action for iterate previews so the displayed image can be copied to the clipboard.
+
 ## 1.1.0
 
 ### Changed
