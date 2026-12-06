@@ -3,6 +3,8 @@ import { api } from "../../scripts/api.js";
 
 const EXT_NAME = "Comfy.AdvancedImageSaver";
 const NODE_CLASS = "AdvancedImageSaver";
+const PREVIEW_WIDGET = "ais_preview";
+const PREVIEW_MIN_HEIGHT = 228;
 
 const INFO_HTML = `
 <div class="ais-info">
@@ -91,6 +93,59 @@ function ensureStyles() {
   const style = document.createElement("style");
   style.id = "ais-styles";
   style.textContent = `
+    .ais-preview {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      box-sizing: border-box;
+      min-height: ${PREVIEW_MIN_HEIGHT}px;
+      padding: 8px 8px 0;
+      color: var(--color-foreground, var(--fg-color, inherit));
+    }
+    .ais-preview-frame {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      border-radius: 4px;
+    }
+    .ais-preview-frame img {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      object-position: center;
+    }
+    .ais-preview-caption {
+      padding-top: 8px;
+      text-align: center;
+      font-size: 14px;
+      line-height: 20px;
+    }
+    /* Let the preview row consume the free height and bypass the socket column. */
+    .lg-node-widgets:has(.ais-preview) {
+      flex: 1;
+      align-content: stretch;
+    }
+    .lg-node-widgets [data-widget-name="${PREVIEW_WIDGET}"]:has(.ais-preview) {
+      display: flex;
+      margin-inline-end: -12px;
+    }
+    .lg-node-widgets [data-widget-name="${PREVIEW_WIDGET}"]:has(.ais-preview) > div:first-child {
+      display: none;
+    }
+    .lg-node-widgets [data-widget-name="${PREVIEW_WIDGET}"] > div:has(.ais-preview),
+    .lg-node-widgets div:has(> .ais-preview) {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+    }
+    .lg-node-widgets div:has(> .ais-preview) {
+      flex-direction: column;
+    }
     .ais-info-overlay {
       position: fixed; inset: 0; z-index: 10000;
       background: rgba(0,0,0,.45);
@@ -376,22 +431,36 @@ function updateIteratePreview(node, result) {
   let preview = node._aisPreview;
   if (!preview && result) {
     const element = document.createElement("div");
+    element.className = "ais-preview";
+    const frame = document.createElement("div");
+    frame.className = "ais-preview-frame";
     const image = document.createElement("img");
     image.alt = "Iterate preview";
-    image.style.cssText = "width:100%;height:100%;object-fit:contain;display:block";
-    element.append(image);
-    const widget = node.addDOMWidget("ais_preview", "ais_preview", element, {
-      serialize: false,
-      getMinHeight: () => 180,
-      getHeight: () => 220,
+    image.draggable = false;
+    const caption = document.createElement("div");
+    caption.className = "ais-preview-caption";
+    image.addEventListener("load", () => {
+      caption.textContent = `${image.naturalWidth} x ${image.naturalHeight}`;
     });
-    preview = node._aisPreview = { widget, image };
+    image.addEventListener("error", () => {
+      caption.textContent = "Error loading image";
+    });
+    frame.append(image);
+    element.append(frame, caption);
+    const widget = node.addDOMWidget(PREVIEW_WIDGET, PREVIEW_WIDGET, element, {
+      serialize: false,
+      margin: 0,
+      getMinHeight: () => PREVIEW_MIN_HEIGHT,
+      getHeight: () => "100%",
+    });
+    preview = node._aisPreview = { widget, image, caption };
   }
   if (!preview) return;
 
   preview.result = result;
   if (result) {
     const query = new URLSearchParams(result);
+    preview.caption.textContent = "";
     preview.image.src = api.apiURL(`/ais/scratch?${query}`);
   } else {
     preview.image.removeAttribute("src");
