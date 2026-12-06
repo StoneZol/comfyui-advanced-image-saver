@@ -4,6 +4,8 @@ ComfyUI custom node for saving images as **PNG / JPG / WebP / AVIF / TIFF** with
 
 Encoding prefers **pyvips** (same engine as Sharp), with Pillow fallback.
 
+See the [changelog](CHANGELOG.md) for changes since 1.0.0.
+
 ![Advanced Image Saver node](docs/0.png)
 
 ## Features
