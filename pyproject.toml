@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-advanced-image-saver"
-description = "Advanced Image Saver for ComfyUI: PNG/JPG/WebP/AVIF/TIFF via pyvips, quality controls, metadata toggle, {seed}-style filename patterns, and iterate_mode (overwrite scratch + Save to Assets)."
-version = "1.0.0"
+description = "Advanced Image Saver for ComfyUI: PNG/JPG/WebP/AVIF/TIFF via pyvips, quality controls, metadata toggle, {seed}-style filename patterns, and iterate_mode (in-memory preview + Save to Assets)."
+version = "1.1.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [

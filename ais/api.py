@@ -23,17 +23,6 @@ logger = logging.getLogger("ais")
 
 API_PREFIX = "/ais"
 
-_MIME = {
-    "png": "image/png",
-    "jpg": "image/jpeg",
-    "jpeg": "image/jpeg",
-    "webp": "image/webp",
-    "avif": "image/avif",
-    "tiff": "image/tiff",
-    "tif": "image/tiff",
-}
-
-
 def _owner_id(request: web.Request) -> str:
     try:
         um = getattr(PromptServer.instance, "user_manager", None)
@@ -189,13 +178,25 @@ def _resolve_output_folder(
     return full_output_folder
 
 
-def _register_in_place(abs_path: str, *, owner_id: str = "") -> dict[str, Any]:
-    """Hash + register file in-place (Comfy Desktop assets DB)."""
+def _register_output(abs_path: str, job_id: str, *, owner_id: str = "") -> dict[str, Any]:
+    """Register a saved file as a job output in ComfyUI's asset database."""
     abs_path = os.path.abspath(abs_path)
     if not os.path.isfile(abs_path):
         return {"ok": False, "error": "file missing"}
 
     try:
+        try:
+            from app.assets.services.ingest import register_executed_output
+        except ImportError:
+            register_executed_output = None
+
+        if register_executed_output is not None:
+            result = register_executed_output(abs_path, job_id=job_id)
+            if result is None:
+                return {"ok": False, "error": "output registration failed"}
+            return {"ok": True, "asset_id": result.id}
+
+        # Older ComfyUI versions only support registering existing files.
         from app.assets.services.ingest import register_file_in_place
 
         result = register_file_in_place(
@@ -214,30 +215,19 @@ def _register_in_place(abs_path: str, *, owner_id: str = "") -> dict[str, Any]:
             "tags": list(result.tags or []),
         }
     except Exception as exc:  # noqa: BLE001
-        logger.exception("AIS register_file_in_place failed for %s", abs_path)
+        logger.exception("AIS output registration failed for %s", abs_path)
         return {"ok": False, "error": str(exc)}
 
 
-def _inject_history_job(node_id: str, file: str, subfolder: str) -> dict[str, Any]:
+def _inject_history_job(job_id: str, node_id: str, image: dict[str, Any]) -> dict[str, Any]:
     """
     Assets sidebar history is fed by /jobs ← prompt history.
     Insert a completed job so the UI can show the promoted image.
     """
-    job_id = str(uuid.uuid4())
     now_ms = int(time.time() * 1000)
     item = {
-        "prompt": (0, job_id, {}, {"create_time": now_ms}, []),
-        "outputs": {
-            str(node_id): {
-                "images": [
-                    {
-                        "filename": file,
-                        "subfolder": subfolder or "",
-                        "type": "output",
-                    }
-                ]
-            }
-        },
+        "prompt": (0, job_id, {}, {"create_time": now_ms}, [node_id], {}),
+        "outputs": {node_id: {"images": [image]}},
         "status": {
             "status_str": "success",
             "completed": True,
@@ -260,51 +250,12 @@ def _inject_history_job(node_id: str, file: str, subfolder: str) -> dict[str, An
         return {"ok": False, "error": str(exc)}
 
 
-def _notify_assets_refresh(node_id: str, file: str, subfolder: str, job_id: str | None) -> None:
-    """Fire events GraphView listens to → assetsStore.updateHistory()."""
+def _notify_assets_refresh() -> None:
+    """Trigger the queue status event that refreshes ComfyUI's output list."""
     try:
-        if job_id:
-            PromptServer.instance.send_sync(
-                "execution_success",
-                {"prompt_id": job_id, "timestamp": int(time.time() * 1000)},
-            )
-        PromptServer.instance.send_sync(
-            "executed",
-            {
-                "node": str(node_id),
-                "display_node": str(node_id),
-                "prompt_id": job_id,
-                "output": {
-                    "images": [
-                        {
-                            "filename": file,
-                            "subfolder": subfolder or "",
-                            "type": "output",
-                        }
-                    ]
-                },
-            },
-        )
+        PromptServer.instance.queue_updated()
     except Exception:  # noqa: BLE001
         logger.exception("AIS UI notify failed")
-
-
-def _scratch_bytes(unique_id: str) -> tuple[bytes, str] | None:
-    session = get_session(unique_id)
-    if session is not None:
-        if session.last_bytes:
-            return session.last_bytes, _MIME.get(session.fmt, "application/octet-stream")
-        if session.scratch_path and os.path.isfile(session.scratch_path):
-            with open(session.scratch_path, "rb") as f:
-                return f.read(), _MIME.get(session.fmt, "application/octet-stream")
-
-    temp = folder_paths.get_temp_directory()
-    for ext, mime in _MIME.items():
-        path = os.path.join(temp, f"AIS_iterate_{unique_id}.{ext}")
-        if os.path.isfile(path):
-            with open(path, "rb") as f:
-                return f.read(), mime
-    return None
 
 
 def _register_routes() -> None:
@@ -317,17 +268,14 @@ def _register_routes() -> None:
         unique_id = str(request.rel_url.query.get("unique_id", "")).strip()
         if not unique_id:
             return web.Response(status=400, text="unique_id required")
-        found = _scratch_bytes(unique_id)
-        if found is None:
-            return web.Response(status=404, text="no scratch")
-        data, mime = found
+        session = get_session(unique_id)
+        preview_id = request.rel_url.query.get("preview_id")
+        if session is None or session.last_bytes is None or session.preview_id != preview_id:
+            return web.Response(status=404, text="preview expired")
         return web.Response(
-            body=data,
-            content_type=mime,
-            headers={
-                "Cache-Control": "no-store",
-                "Content-Disposition": f'inline; filename="AIS_iterate_{unique_id}"',
-            },
+            body=session.last_bytes,
+            content_type="image/png",
+            headers={"Cache-Control": "no-store"},
         )
 
     @routes.post(f"{API_PREFIX}/promote")
@@ -351,6 +299,10 @@ def _register_routes() -> None:
                 },
                 status=404,
             )
+
+        preview_id = body.get("preview_id")
+        if preview_id is not None and preview_id != session.preview_id:
+            return web.json_response({"ok": False, "error": "preview expired; run the node again"}, status=409)
 
         fmt = str(body.get("format", session.fmt) or session.fmt).lower()
         if fmt == "jpeg":
@@ -408,10 +360,13 @@ def _register_routes() -> None:
         with open(abs_path, "wb") as f:
             f.write(data)
 
-        ingest = _register_in_place(abs_path, owner_id=_owner_id(request))
-        history = _inject_history_job(unique_id, file, subfolder)
-        job_id = history.get("job_id") if history.get("ok") else None
-        _notify_assets_refresh(unique_id, file, subfolder, job_id)
+        job_id = str(uuid.uuid4())
+        ingest = _register_output(abs_path, job_id, owner_id=_owner_id(request))
+        image = {"filename": file, "subfolder": subfolder, "type": "output"}
+        if ingest.get("asset_id"):
+            image["id"] = ingest["asset_id"]
+        history = _inject_history_job(job_id, unique_id, image)
+        _notify_assets_refresh()
 
         return web.json_response(
             {
@@ -422,7 +377,8 @@ def _register_routes() -> None:
                 "format": fmt,
                 "abs_path": abs_path,
                 "ingested": bool(ingest.get("ok")),
-                "job_id": job_id,
+                "job_id": job_id if history.get("ok") else None,
+                "ingest_error": ingest.get("error"),
             }
         )
 

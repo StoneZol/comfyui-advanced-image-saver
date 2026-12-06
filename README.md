@@ -4,6 +4,8 @@ ComfyUI custom node for saving images as **PNG / JPG / WebP / AVIF / TIFF** with
 
 Encoding prefers **pyvips** (same engine as Sharp), with Pillow fallback.
 
+See the [changelog](CHANGELOG.md) for changes since 1.0.0.
+
 ![Advanced Image Saver node](docs/0.png)
 
 ## Features
@@ -13,7 +15,7 @@ Encoding prefers **pyvips** (same engine as Sharp), with Pillow fallback.
 - **Metadata** — keep or strip Comfy prompt/workflow. **DnD restore** works for **PNG / WebP / AVIF**. **JPG**: EXIF may still be written, but ComfyUI opens Load Image on drop (frontend does not parse JPEG workflow meta). **TIFF**: no workflow meta.
 - **Filename pattern** — `{seed}`, `{date:%Y-%m-%d}`, `{cfg}`, … plus **Open Output Folder**
 - **iterate_mode OFF** — unique files in `output/` (native Assets); **Save New** re-encodes the **last** frame with new format/meta (no re-gen)
-- **iterate_mode ON** — one scratch file in `temp/` (no output clutter); **Save to Assets** promotes a keeper the same way
+- **iterate_mode ON** — last frame previewed from memory; **Save to Assets** promotes a keeper the same way
 - **Batching** — queue still saves all frames when iterate is OFF; **Save New / Save to Assets** only work on the **last** image. For full-batch re-save use native Save Image.
 
 ## Install
@@ -45,7 +47,7 @@ Restart ComfyUI. Node menu: **image → Advanced Image Saver**.
 | Mode | On queue | Manual button |
 | --- | --- | --- |
 | **OFF** | Unique file(s) under `output/` (full batch) | **Save New** — another unique file from **last** frame only |
-| **ON** | Overwrites `temp/AIS_iterate_<nodeId>.<ext>` (last frame; no Assets spam) | **Save to Assets** — unique `output/` + Assets from **last** frame |
+| **ON** | Previews the last frame in memory | **Save to Assets** — unique `output/` + Assets from **last** frame |
 
 **Batch note:** this node is for single-image iterate/re-encode. On queue with iterate OFF every batch frame is written; **Save New / Save to Assets** only re-encode the **last** picture. Cleared on Comfy restart — run once again after restart.
 

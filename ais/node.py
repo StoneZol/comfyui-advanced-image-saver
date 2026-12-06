@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import logging
 import os
 from typing import Any
+from uuid import uuid4
 
 import folder_paths
 from comfy.cli_args import args
 
-from .encode import FORMATS, encode_image, tensor_to_uint8_hwc
+from .encode import FORMATS, encode_image, encode_uint8_hwc, tensor_to_uint8_hwc
 from .naming import apply_filename_pattern
 from .session import IterateSession, put_session
-
-logger = logging.getLogger("ais")
 
 
 def _encode_kwargs(
@@ -55,17 +53,12 @@ def _cache_session(
     extra_pnginfo,
     width: int,
     height: int,
-    scratch_path: str = "",
-    scratch_filename: str = "",
-    folder_type: str = "output",
+    preview_id: str | None = None,
 ) -> None:
     put_session(
         IterateSession(
             unique_id=uid,
-            scratch_path=scratch_path,
-            scratch_filename=scratch_filename,
-            scratch_subfolder="",
-            folder_type=folder_type,
+            preview_id=preview_id,
             fmt=fmt,
             filename_pattern=filename_pattern,
             quality=quality,
@@ -137,7 +130,7 @@ class AdvancedImageSaver:
     CATEGORY = "image"
     DESCRIPTION = (
         "Save images as PNG/JPG/WebP/AVIF/TIFF with quality control, "
-        "optional metadata, filename tokens, and iterate_mode (overwrite scratch + promote)."
+        "optional metadata, filename tokens, and iterate_mode (in-memory preview + promote)."
     )
 
     @classmethod
@@ -192,7 +185,7 @@ class AdvancedImageSaver:
                     "BOOLEAN",
                     {
                         "default": False,
-                        "tooltip": "ON: overwrite one scratch in temp/ (no output clutter); "
+                        "tooltip": "ON: preview the last image in memory; "
                         "use Save to Assets for keepers. "
                         "OFF: unique saves to output/; use Save New to re-encode. "
                         "Save New / Save to Assets only keep the last batch frame.",
@@ -244,16 +237,9 @@ class AdvancedImageSaver:
         uid = str(unique_id or "0")
 
         if iterate_mode:
-            base_dir = folder_paths.get_temp_directory()
-            os.makedirs(base_dir, exist_ok=True)
-            scratch_filename = f"AIS_iterate_{uid}.{fmt}"
-            scratch_path = os.path.join(base_dir, scratch_filename)
-
-            image = images[-1]
-            pixels = tensor_to_uint8_hwc(image)
-            data = encode_image(image, **enc_kwargs)
-            with open(scratch_path, "wb") as f:
-                f.write(data)
+            pixels = tensor_to_uint8_hwc(images[-1])
+            preview_id = uuid4().hex
+            data = encode_uint8_hwc(pixels, fmt="png", png_compress_level=1, remove_metadata=True)
 
             _cache_session(
                 uid=uid,
@@ -268,19 +254,14 @@ class AdvancedImageSaver:
                 disable_meta=disable_meta,
                 prompt=prompt,
                 extra_pnginfo=extra_pnginfo,
-                width=width,
-                height=height,
-                scratch_path=scratch_path,
-                scratch_filename=scratch_filename,
-                folder_type="temp",
+                width=int(pixels.shape[1]),
+                height=int(pixels.shape[0]),
+                preview_id=preview_id,
             )
 
-            # No type=temp/output → Desktop won't spam Assets every run.
-            # Preview via /ais/scratch; Save to Assets → /ais/promote (no re-gen).
             return {
                 "ui": {
-                    "images": [],
-                    "ais_iterate": [{"unique_id": uid, "fmt": fmt}],
+                    "ais_iterate": [{"unique_id": uid, "preview_id": preview_id}],
                 },
                 "result": (images,),
             }
@@ -310,7 +291,6 @@ class AdvancedImageSaver:
             extra_pnginfo=extra_pnginfo,
             width=width,
             height=height,
-            folder_type="output",
         )
         return {"ui": {"images": results}, "result": (images,)}
 

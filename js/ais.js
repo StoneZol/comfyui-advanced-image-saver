@@ -3,6 +3,8 @@ import { api } from "../../scripts/api.js";
 
 const EXT_NAME = "Comfy.AdvancedImageSaver";
 const NODE_CLASS = "AdvancedImageSaver";
+const PREVIEW_WIDGET = "ais_preview";
+const PREVIEW_MIN_HEIGHT = 228;
 
 const INFO_HTML = `
 <div class="ais-info">
@@ -13,7 +15,7 @@ const INFO_HTML = `
     <li><b>OFF</b> — unique files in <code>output/</code>, native Assets indexing (like Save Image).
         After a run, tweak format / metadata and click <b>Save New</b> to write another unique file
         from cached pixels — no re-generation.</li>
-    <li><b>ON</b> — overwrite one scratch file in <code>temp/</code> (no output clutter, no Assets spam).
+    <li><b>ON</b> – show the last frame in the node from memory.
         <b>Save to Assets</b> re-encodes the cached pixels with the <b>current</b> format / quality / metadata
         settings into a unique <code>output/</code> file — <b>without</b> a new generation.</li>
   </ul>
@@ -91,6 +93,59 @@ function ensureStyles() {
   const style = document.createElement("style");
   style.id = "ais-styles";
   style.textContent = `
+    .ais-preview {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      box-sizing: border-box;
+      min-height: ${PREVIEW_MIN_HEIGHT}px;
+      padding: 8px 8px 0;
+      color: var(--color-foreground, var(--fg-color, inherit));
+    }
+    .ais-preview-frame {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      border-radius: 4px;
+    }
+    .ais-preview-frame img {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      object-position: center;
+    }
+    .ais-preview-caption {
+      padding-top: 8px;
+      text-align: center;
+      font-size: 14px;
+      line-height: 20px;
+    }
+    /* Let the preview row consume the free height and bypass the socket column. */
+    .lg-node-widgets:has(.ais-preview) {
+      flex: 1;
+      align-content: stretch;
+    }
+    .lg-node-widgets [data-widget-name="${PREVIEW_WIDGET}"]:has(.ais-preview) {
+      display: flex;
+      margin-inline-end: -12px;
+    }
+    .lg-node-widgets [data-widget-name="${PREVIEW_WIDGET}"]:has(.ais-preview) > div:first-child {
+      display: none;
+    }
+    .lg-node-widgets [data-widget-name="${PREVIEW_WIDGET}"] > div:has(.ais-preview),
+    .lg-node-widgets div:has(> .ais-preview) {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+    }
+    .lg-node-widgets div:has(> .ais-preview) {
+      flex-direction: column;
+    }
     .ais-info-overlay {
       position: fixed; inset: 0; z-index: 10000;
       background: rgba(0,0,0,.45);
@@ -232,12 +287,14 @@ function widgetValue(node, name, fallback) {
 }
 
 async function promoteToAssets(node) {
+  const preview = node._aisPreview?.result;
   try {
     const res = await api.fetchApi("/ais/promote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        unique_id: String(node.id),
+        unique_id: preview?.unique_id ?? String(node.id),
+        preview_id: preview?.preview_id,
         format: widgetValue(node, "format", "png"),
         quality: widgetValue(node, "quality", 100),
         lossless: widgetValue(node, "lossless", true),
@@ -252,17 +309,17 @@ async function promoteToAssets(node) {
       console.error("[AIS] promote failed", data);
       return;
     }
-    // GraphView listens → assetsStore.updateHistory()
-    if (data.job_id) {
-      try {
-        api.dispatchEvent(
-          new CustomEvent("execution_success", {
-            detail: { prompt_id: data.job_id, timestamp: Date.now() },
-          })
-        );
-      } catch (_) {
-        /* ignore */
-      }
+    if (data.ingest_error) {
+      console.warn("[AIS] File saved, but Assets registration failed:", data.ingest_error);
+    }
+
+    if (!preview && !node._aisPreview?.result && app.graph?.getNodeById(node.id) === node) {
+      const output = {
+        images: [{ filename: data.filename, subfolder: data.subfolder, type: data.type }],
+      };
+      app.nodeOutputs[node.id] = output;
+      node.onExecuted?.(output);
+      node.setDirtyCanvas?.(true, true);
     }
   } catch (err) {
     console.error("[AIS] promote exception", err);
@@ -338,23 +395,6 @@ function applyDefaultSize(node) {
   node.setSize([w, h]);
 }
 
-function loadIteratePreview(node, uniqueId) {
-  const uid = String(uniqueId ?? node.id);
-  const url = api.apiURL(`/ais/scratch?unique_id=${encodeURIComponent(uid)}&t=${Date.now()}`);
-  const img = new Image();
-  img.onload = () => {
-    node.imgs = [img];
-    node.images = undefined;
-    // Keep room for the bitmap; don't shrink after load
-    growToFitWidgets(node);
-    node.setDirtyCanvas?.(true, true);
-  };
-  img.onerror = () => {
-    console.warn("[AIS] failed to load iterate scratch preview", url);
-  };
-  img.src = url;
-}
-
 function attachToolbar(node) {
   if (node._aisButtonsAttached) return;
   node._aisButtonsAttached = true;
@@ -387,6 +427,48 @@ function attachToolbar(node) {
   applyDefaultSize(node);
 }
 
+function updateIteratePreview(node, result) {
+  let preview = node._aisPreview;
+  if (!preview && result) {
+    const element = document.createElement("div");
+    element.className = "ais-preview";
+    const frame = document.createElement("div");
+    frame.className = "ais-preview-frame";
+    const image = document.createElement("img");
+    image.alt = "Iterate preview";
+    image.draggable = false;
+    const caption = document.createElement("div");
+    caption.className = "ais-preview-caption";
+    image.addEventListener("load", () => {
+      caption.textContent = `${image.naturalWidth} x ${image.naturalHeight}`;
+    });
+    image.addEventListener("error", () => {
+      caption.textContent = "Error loading image";
+    });
+    frame.append(image);
+    element.append(frame, caption);
+    const widget = node.addDOMWidget(PREVIEW_WIDGET, PREVIEW_WIDGET, element, {
+      serialize: false,
+      margin: 0,
+      getMinHeight: () => PREVIEW_MIN_HEIGHT,
+      getHeight: () => "100%",
+    });
+    preview = node._aisPreview = { widget, image, caption };
+  }
+  if (!preview) return;
+
+  preview.result = result;
+  if (result) {
+    const query = new URLSearchParams(result);
+    preview.caption.textContent = "";
+    preview.image.src = api.apiURL(`/ais/scratch?${query}`);
+  } else {
+    preview.image.removeAttribute("src");
+  }
+  setWidgetHidden(preview.widget, !result);
+  growToFitWidgets(node);
+}
+
 app.registerExtension({
   name: EXT_NAME,
   async beforeRegisterNodeDef(nodeType, nodeData) {
@@ -416,14 +498,15 @@ app.registerExtension({
     };
 
     const onExecuted = nodeType.prototype.onExecuted;
-    nodeType.prototype.onExecuted = function (message) {
-      const r = onExecuted?.apply(this, arguments);
-      // iterate_mode: backend returns ais_iterate + empty images (no Assets spam)
-      const iter = message?.ais_iterate?.[0];
-      if (iter) {
-        loadIteratePreview(this, iter.unique_id ?? this.id);
+    nodeType.prototype.onExecuted = function (output) {
+      const result = output?.ais_iterate?.[0];
+      const value = onExecuted?.call(this, output);
+      if (result) {
+        this.imgs = undefined;
+        this.images = undefined;
       }
-      return r;
+      updateIteratePreview(this, result);
+      return value;
     };
   },
 });
