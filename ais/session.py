@@ -10,10 +10,6 @@ import numpy as np
 @dataclass
 class IterateSession:
     unique_id: str
-    scratch_path: str
-    scratch_filename: str
-    scratch_subfolder: str
-    folder_type: str  # "temp" | "output"
     fmt: str
     filename_pattern: str
     quality: int
@@ -25,7 +21,8 @@ class IterateSession:
     extra_pnginfo: dict | None = None
     width: int = 0
     height: int = 0
-    # last encoded bytes for /ais/scratch preview
+    preview_id: str | None = None
+    # Browser-ready PNG for /ais/scratch
     last_bytes: bytes | None = field(default=None, repr=False)
     # uint8 HWC pixels so promote can re-encode with different format/meta
     pixels: np.ndarray | None = field(default=None, repr=False)

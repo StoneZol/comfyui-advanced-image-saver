@@ -13,7 +13,7 @@ const INFO_HTML = `
     <li><b>OFF</b> — unique files in <code>output/</code>, native Assets indexing (like Save Image).
         After a run, tweak format / metadata and click <b>Save New</b> to write another unique file
         from cached pixels — no re-generation.</li>
-    <li><b>ON</b> — overwrite one scratch file in <code>temp/</code> (no output clutter, no Assets spam).
+    <li><b>ON</b> – show the last frame in the node from memory.
         <b>Save to Assets</b> re-encodes the cached pixels with the <b>current</b> format / quality / metadata
         settings into a unique <code>output/</code> file — <b>without</b> a new generation.</li>
   </ul>
@@ -232,12 +232,14 @@ function widgetValue(node, name, fallback) {
 }
 
 async function promoteToAssets(node) {
+  const preview = node._aisPreview?.result;
   try {
     const res = await api.fetchApi("/ais/promote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        unique_id: String(node.id),
+        unique_id: preview?.unique_id ?? String(node.id),
+        preview_id: preview?.preview_id,
         format: widgetValue(node, "format", "png"),
         quality: widgetValue(node, "quality", 100),
         lossless: widgetValue(node, "lossless", true),
@@ -252,17 +254,17 @@ async function promoteToAssets(node) {
       console.error("[AIS] promote failed", data);
       return;
     }
-    // GraphView listens → assetsStore.updateHistory()
-    if (data.job_id) {
-      try {
-        api.dispatchEvent(
-          new CustomEvent("execution_success", {
-            detail: { prompt_id: data.job_id, timestamp: Date.now() },
-          })
-        );
-      } catch (_) {
-        /* ignore */
-      }
+    if (data.ingest_error) {
+      console.warn("[AIS] File saved, but Assets registration failed:", data.ingest_error);
+    }
+
+    if (!preview && !node._aisPreview?.result && app.graph?.getNodeById(node.id) === node) {
+      const output = {
+        images: [{ filename: data.filename, subfolder: data.subfolder, type: data.type }],
+      };
+      app.nodeOutputs[node.id] = output;
+      node.onExecuted?.(output);
+      node.setDirtyCanvas?.(true, true);
     }
   } catch (err) {
     console.error("[AIS] promote exception", err);
@@ -338,23 +340,6 @@ function applyDefaultSize(node) {
   node.setSize([w, h]);
 }
 
-function loadIteratePreview(node, uniqueId) {
-  const uid = String(uniqueId ?? node.id);
-  const url = api.apiURL(`/ais/scratch?unique_id=${encodeURIComponent(uid)}&t=${Date.now()}`);
-  const img = new Image();
-  img.onload = () => {
-    node.imgs = [img];
-    node.images = undefined;
-    // Keep room for the bitmap; don't shrink after load
-    growToFitWidgets(node);
-    node.setDirtyCanvas?.(true, true);
-  };
-  img.onerror = () => {
-    console.warn("[AIS] failed to load iterate scratch preview", url);
-  };
-  img.src = url;
-}
-
 function attachToolbar(node) {
   if (node._aisButtonsAttached) return;
   node._aisButtonsAttached = true;
@@ -387,6 +372,34 @@ function attachToolbar(node) {
   applyDefaultSize(node);
 }
 
+function updateIteratePreview(node, result) {
+  let preview = node._aisPreview;
+  if (!preview && result) {
+    const element = document.createElement("div");
+    const image = document.createElement("img");
+    image.alt = "Iterate preview";
+    image.style.cssText = "width:100%;height:100%;object-fit:contain;display:block";
+    element.append(image);
+    const widget = node.addDOMWidget("ais_preview", "ais_preview", element, {
+      serialize: false,
+      getMinHeight: () => 180,
+      getHeight: () => 220,
+    });
+    preview = node._aisPreview = { widget, image };
+  }
+  if (!preview) return;
+
+  preview.result = result;
+  if (result) {
+    const query = new URLSearchParams(result);
+    preview.image.src = api.apiURL(`/ais/scratch?${query}`);
+  } else {
+    preview.image.removeAttribute("src");
+  }
+  setWidgetHidden(preview.widget, !result);
+  growToFitWidgets(node);
+}
+
 app.registerExtension({
   name: EXT_NAME,
   async beforeRegisterNodeDef(nodeType, nodeData) {
@@ -416,14 +429,15 @@ app.registerExtension({
     };
 
     const onExecuted = nodeType.prototype.onExecuted;
-    nodeType.prototype.onExecuted = function (message) {
-      const r = onExecuted?.apply(this, arguments);
-      // iterate_mode: backend returns ais_iterate + empty images (no Assets spam)
-      const iter = message?.ais_iterate?.[0];
-      if (iter) {
-        loadIteratePreview(this, iter.unique_id ?? this.id);
+    nodeType.prototype.onExecuted = function (output) {
+      const result = output?.ais_iterate?.[0];
+      const value = onExecuted?.call(this, output);
+      if (result) {
+        this.imgs = undefined;
+        this.images = undefined;
       }
-      return r;
+      updateIteratePreview(this, result);
+      return value;
     };
   },
 });
