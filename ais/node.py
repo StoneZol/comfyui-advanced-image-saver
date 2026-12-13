@@ -11,7 +11,7 @@ from comfy.cli_args import args
 
 from .encode import FORMATS, encode_image, encode_uint8_hwc, tensor_to_uint8_hwc
 from .naming import apply_filename_pattern
-from .session import IterateSession, put_session
+from .session import IterateSession, get_session, put_session
 
 
 def _encode_kwargs(
@@ -55,6 +55,7 @@ def _cache_session(
     height: int,
     preview_id: str | None = None,
 ) -> None:
+    previous = get_session(uid)
     put_session(
         IterateSession(
             unique_id=uid,
@@ -71,6 +72,8 @@ def _cache_session(
             width=width,
             height=height,
             last_bytes=last_bytes,
+            previous_preview_id=previous.preview_id if previous else None,
+            previous_bytes=previous.last_bytes if previous else None,
             pixels=pixels,
         )
     )

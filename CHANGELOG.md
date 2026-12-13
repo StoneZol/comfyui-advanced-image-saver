@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2
+
+### Fixed
+
+- Fixed iterate previews breaking when the same workflow branch runs again. The node displays the latest result and keeps the previous image visible while the next one loads.
+- Kept the previous preview available briefly during a rerun, so an in-flight image request can finish after the new result replaces the cached frame.
+
 ## 1.1.1
 
 ### Fixed
