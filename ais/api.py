@@ -270,10 +270,18 @@ def _register_routes() -> None:
             return web.Response(status=400, text="unique_id required")
         session = get_session(unique_id)
         preview_id = request.rel_url.query.get("preview_id")
-        if session is None or session.last_bytes is None or session.preview_id != preview_id:
+        if session is None:
+            return web.Response(status=404, text="preview expired")
+        if preview_id == session.preview_id:
+            data = session.last_bytes
+        elif preview_id == session.previous_preview_id:
+            data = session.previous_bytes
+        else:
+            data = None
+        if data is None:
             return web.Response(status=404, text="preview expired")
         return web.Response(
-            body=session.last_bytes,
+            body=data,
             content_type="image/png",
             headers={"Cache-Control": "no-store"},
         )

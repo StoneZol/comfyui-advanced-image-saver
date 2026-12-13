@@ -24,6 +24,8 @@ class IterateSession:
     preview_id: str | None = None
     # Browser-ready PNG for /ais/scratch
     last_bytes: bytes | None = field(default=None, repr=False)
+    previous_preview_id: str | None = None
+    previous_bytes: bytes | None = field(default=None, repr=False)
     # uint8 HWC pixels so promote can re-encode with different format/meta
     pixels: np.ndarray | None = field(default=None, repr=False)
 

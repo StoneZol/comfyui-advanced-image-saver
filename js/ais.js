@@ -441,6 +441,8 @@ function updateIteratePreview(node, result) {
     caption.className = "ais-preview-caption";
     image.addEventListener("load", () => {
       caption.textContent = `${image.naturalWidth} x ${image.naturalHeight}`;
+      if (preview.staleUrl) URL.revokeObjectURL(preview.staleUrl);
+      preview.staleUrl = undefined;
     });
     image.addEventListener("error", () => {
       caption.textContent = "Error loading image";
@@ -460,10 +462,39 @@ function updateIteratePreview(node, result) {
   preview.result = result;
   if (result) {
     const query = new URLSearchParams(result);
-    preview.caption.textContent = "";
-    preview.image.src = api.apiURL(`/ais/scratch?${query}`);
+    const url = api.apiURL(`/ais/scratch?${query}`);
+    fetch(url)
+      .then((response) => {
+        if (!response.ok) throw new Error(`Preview request failed (${response.status})`);
+        return response.blob();
+      })
+      .then(async (blob) => {
+        if (preview.result !== result) return;
+        const objectUrl = URL.createObjectURL(blob);
+        const image = new Image();
+        try {
+          image.src = objectUrl;
+          await image.decode();
+        } catch (error) {
+          URL.revokeObjectURL(objectUrl);
+          throw error;
+        }
+        if (preview.result !== result) {
+          URL.revokeObjectURL(objectUrl);
+          return;
+        }
+        if (preview.staleUrl) URL.revokeObjectURL(preview.staleUrl);
+        preview.staleUrl = preview.objectUrl;
+        preview.objectUrl = objectUrl;
+        preview.image.src = objectUrl;
+      })
+      .catch((error) => console.warn("[AIS] failed to load iterate preview", error));
   } else {
     preview.image.removeAttribute("src");
+    if (preview.objectUrl) URL.revokeObjectURL(preview.objectUrl);
+    if (preview.staleUrl) URL.revokeObjectURL(preview.staleUrl);
+    preview.objectUrl = undefined;
+    preview.staleUrl = undefined;
   }
   setWidgetHidden(preview.widget, !result);
   growToFitWidgets(node);
@@ -533,7 +564,7 @@ app.registerExtension({
 
     const onExecuted = nodeType.prototype.onExecuted;
     nodeType.prototype.onExecuted = function (output) {
-      const result = output?.ais_iterate?.[0];
+      const result = output?.ais_iterate?.at(-1);
       const value = onExecuted?.call(this, output);
       if (result) {
         this.imgs = undefined;
@@ -541,6 +572,15 @@ app.registerExtension({
       }
       updateIteratePreview(this, result);
       return value;
+    };
+
+    const onRemoved = nodeType.prototype.onRemoved;
+    nodeType.prototype.onRemoved = function (...args) {
+      const preview = this._aisPreview;
+      if (preview?.objectUrl) URL.revokeObjectURL(preview.objectUrl);
+      if (preview?.staleUrl) URL.revokeObjectURL(preview.staleUrl);
+      if (preview) preview.result = undefined;
+      return onRemoved?.apply(this, args);
     };
   },
 });
