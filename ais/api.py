@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import sqlite3
 import subprocess
 import time
 import uuid
@@ -17,6 +18,7 @@ from server import PromptServer
 
 from .encode import FORMATS, encode_uint8_hwc
 from .naming import apply_filename_pattern
+from .patterns import delete_pattern, list_patterns, save_pattern
 from .session import get_session
 
 logger = logging.getLogger("ais")
@@ -262,6 +264,56 @@ def _register_routes() -> None:
     routes = PromptServer.instance.routes
     if getattr(PromptServer.instance, "_ais_routes_registered", False):
         return
+
+    @routes.get(f"{API_PREFIX}/patterns")
+    async def get_patterns(request: web.Request) -> web.Response:
+        try:
+            return web.json_response({"patterns": list_patterns()})
+        except Exception:  # noqa: BLE001
+            logger.exception("AIS failed to list naming patterns")
+            return web.json_response({"error": "could not load patterns"}, status=500)
+
+    async def write_pattern(request: web.Request, pattern_id: int | None = None) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "invalid json"}, status=400)
+        name = body.get("name") if isinstance(body, dict) else None
+        pattern = body.get("pattern") if isinstance(body, dict) else None
+        if not isinstance(name, str) or not isinstance(pattern, str):
+            return web.json_response({"error": "name and pattern are required"}, status=400)
+        name, pattern = name.strip(), pattern.strip()
+        if not name or not pattern or len(name) > 120 or len(pattern) > 1024:
+            return web.json_response({"error": "invalid name or pattern length"}, status=400)
+        try:
+            saved = save_pattern(name, pattern, pattern_id)
+        except sqlite3.IntegrityError:
+            return web.json_response({"error": "a pattern with this name already exists"}, status=409)
+        except Exception:  # noqa: BLE001
+            logger.exception("AIS failed to save naming pattern")
+            return web.json_response({"error": "could not save pattern"}, status=500)
+        if saved is None:
+            return web.json_response({"error": "pattern not found"}, status=404)
+        return web.json_response({"pattern": saved})
+
+    @routes.post(f"{API_PREFIX}/patterns")
+    async def create_pattern(request: web.Request) -> web.Response:
+        return await write_pattern(request)
+
+    @routes.put(f"{API_PREFIX}/patterns/{{pattern_id:\\d+}}")
+    async def update_pattern(request: web.Request) -> web.Response:
+        return await write_pattern(request, int(request.match_info["pattern_id"]))
+
+    @routes.delete(f"{API_PREFIX}/patterns/{{pattern_id:\\d+}}")
+    async def remove_pattern(request: web.Request) -> web.Response:
+        try:
+            deleted = delete_pattern(int(request.match_info["pattern_id"]))
+        except Exception:  # noqa: BLE001
+            logger.exception("AIS failed to delete naming pattern")
+            return web.json_response({"error": "could not delete pattern"}, status=500)
+        if not deleted:
+            return web.json_response({"error": "pattern not found"}, status=404)
+        return web.json_response({"ok": True})
 
     @routes.get(f"{API_PREFIX}/scratch")
     async def scratch(request: web.Request) -> web.Response:

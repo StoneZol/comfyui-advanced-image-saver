@@ -20,6 +20,8 @@ See the [changelog](CHANGELOG.md) for changes since 1.0.0.
 
 ## Install
 
+Enable the **Filename patterns** button under **Settings → Advanced Image Saver → Naming** to search, create, edit, delete, and choose reusable filename patterns. This setting also lets you change the default pattern for newly added nodes. Patterns are stored in SQLite in the ComfyUI user directory.
+
 ```bash
 cd ComfyUI/custom_nodes
 git clone https://github.com/StoneZol/comfyui-advanced-image-saver.git

@@ -1,10 +1,14 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { openNamingManager } from "./naming.js";
 
 const EXT_NAME = "Comfy.AdvancedImageSaver";
 const NODE_CLASS = "AdvancedImageSaver";
 const PREVIEW_WIDGET = "ais_preview";
 const PREVIEW_MIN_HEIGHT = 228;
+const DEFAULT_FILENAME_PATTERN = "{date:%Y-%m-%d}/{seed}_ComfyUI";
+const SHOW_NAMING_SETTING = "AdvancedImageSaver.ShowNamingManager";
+const DEFAULT_NAMING_SETTING = "AdvancedImageSaver.DefaultFilenamePattern";
 
 const INFO_HTML = `
 <div class="ais-info">
@@ -81,6 +85,8 @@ const INFO_HTML = `
         (see iterate_mode / Batching).</li>
     <li><b>Open Output Folder</b> — opens the OS file manager at the folder where this node’s
         <code>filename_pattern</code> would write (creates the date subfolder if needed).</li>
+    <li><b>Filename patterns</b> - search, edit, and reuse saved patterns. Enable the button
+        and set the default pattern under <b>Settings → Advanced Image Saver → Naming</b>.</li>
   </ul>
 
   <h3>Engine</h3>
@@ -407,6 +413,13 @@ function attachToolbar(node) {
   promoteW.serialize = false;
   node._aisPromoteWidget = promoteW;
 
+  const namingWidget = node.addWidget("button", "Filename patterns", null, () => {
+    void openNamingManager(node);
+  });
+  namingWidget.serialize = false;
+  node._aisNamingWidget = namingWidget;
+  setWidgetHidden(namingWidget, app.extensionManager?.setting?.get(SHOW_NAMING_SETTING) !== true);
+
   const openFolderW = node.addWidget("button", "Open Output Folder", null, () => {
     openOutputFolder(node);
   });
@@ -521,12 +534,43 @@ async function copyIteratePreview(url) {
 
 app.registerExtension({
   name: EXT_NAME,
+  settings: [
+    {
+      id: SHOW_NAMING_SETTING,
+      category: ["Advanced Image Saver", "Naming", "Pattern manager"],
+      name: "Show filename pattern manager button",
+      type: "boolean",
+      defaultValue: false,
+      onChange: () => {
+        for (const node of app.graph?._nodes || []) {
+          if (node.comfyClass !== NODE_CLASS) continue;
+          setWidgetHidden(
+            node._aisNamingWidget,
+            app.extensionManager?.setting?.get(SHOW_NAMING_SETTING) !== true
+          );
+          growToFitWidgets(node);
+        }
+      },
+    },
+    {
+      id: DEFAULT_NAMING_SETTING,
+      category: ["Advanced Image Saver", "Naming", "Default pattern"],
+      name: "Default filename pattern for new nodes",
+      type: "text",
+      defaultValue: DEFAULT_FILENAME_PATTERN,
+    },
+  ],
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name !== NODE_CLASS) return;
     const onNodeCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function (...args) {
       const r = onNodeCreated?.apply(this, args);
       attachToolbar(this);
+      const filename = getWidget(this, "filename_pattern");
+      const preferred = app.extensionManager?.setting?.get(DEFAULT_NAMING_SETTING);
+      if (filename?.value === DEFAULT_FILENAME_PATTERN && typeof preferred === "string" && preferred.trim()) {
+        filename.value = preferred.trim();
+      }
       queueMicrotask(() => {
         syncFormatWidgets(this);
         syncSaveButton(this);

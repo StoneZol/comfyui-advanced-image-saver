@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- Added a filename pattern manager with search, selection, editing, and deletion in one window. Patterns are saved in SQLite in the ComfyUI user directory.
+- Added settings to show the pattern manager button and choose the default filename pattern for new nodes.
+
 ## 1.1.2
 
 ### Fixed
