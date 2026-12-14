@@ -42,6 +42,7 @@ const CSS = `
     background: transparent; color: #aaa !important;
   }
   .ais-naming-icon:hover:not(:disabled) { background: #333; color: #fff !important; }
+  .ais-naming-icon.danger:hover:not(:disabled) { color: #ff8a80 !important; }
   .ais-naming-icon svg { width: 14px; height: 14px; stroke: currentColor; fill: none; }
   .ais-naming-list {
     min-height: 120px; max-height: min(52vh, 480px); overflow: auto;
@@ -69,6 +70,7 @@ const CSS = `
 `;
 
 const EDIT_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L9 17l-4 1 1-4L16.5 3.5Z"/></svg>`;
+const TRASH_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M10 11v6m4-6v6M6 7l1 14h10l1-14M9 7V4h6v3"/></svg>`;
 const CLOSE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="2" stroke-linecap="round" d="M5 5l14 14M19 5 5 19"/></svg>`;
 
 async function request(path, options) {
@@ -156,6 +158,11 @@ export async function openNamingManager(node) {
     }
   }
 
+  function remove(item) {
+    if (busy || !window.confirm(`Delete "${item.name}"?`)) return;
+    void mutate(() => request(`/ais/patterns/${item.id}`, { method: "DELETE" }));
+  }
+
   function makeButton(label, className, action) {
     const button = document.createElement("button");
     button.type = "button";
@@ -190,10 +197,7 @@ export async function openNamingManager(node) {
     pattern.addEventListener("input", () => { draft.pattern = pattern.value; });
     const actions = document.createElement("div");
     actions.className = "ais-naming-edit-actions";
-    if (item) actions.append(makeButton("Delete", "ais-naming-button small danger", () => {
-      if (!window.confirm(`Delete "${item.name}"?`)) return;
-      void mutate(() => request(`/ais/patterns/${item.id}`, { method: "DELETE" }));
-    }));
+    if (item) actions.append(makeButton("Delete", "ais-naming-button small danger", () => remove(item)));
     actions.append(
       makeButton("Cancel", "ais-naming-button small", () => {
         editingId = null;
@@ -262,7 +266,15 @@ export async function openNamingManager(node) {
       pencil.innerHTML = EDIT_ICON;
       pencil.disabled = busy;
       pencil.addEventListener("click", () => edit(item));
-      row.append(choice, pencil);
+      const trash = document.createElement("button");
+      trash.type = "button";
+      trash.className = "ais-naming-icon danger";
+      trash.setAttribute("aria-label", `Delete ${item.name}`);
+      trash.title = "Delete";
+      trash.innerHTML = TRASH_ICON;
+      trash.disabled = busy;
+      trash.addEventListener("click", () => remove(item));
+      row.append(choice, pencil, trash);
       list.append(row);
     }
     if (!matches && editingId !== "new") {
